@@ -1,0 +1,6 @@
+torch>=2.1
+numpy
+scipy
+matplotlib
+# only for the MNIST / Fashion-MNIST extension (experiments/extensions.py mnist-prep, mnist):
+# torchvision

@@ -1,0 +1,172 @@
+# Drifting Models: a transport penalty and a curl check
+
+Drifting Models ([Deng et al., 2026](https://arxiv.org/abs/2602.04770)) train a one-step generator
+f: noise → data. At each step a *drift field* V pulls the generated samples toward the data and pushes
+them apart from each other. The generator is then regressed onto `stopgrad(f(ε) + V)`.
+
+This repository tests two proposed changes, on problems small enough to measure exactly: 2D toy
+distributions, Gaussians with a known optimal-transport map, and the latent spaces of MNIST and
+Fashion-MNIST autoencoders.
+
+- **A. Transport-cost penalty.** Add `λ E‖f(ε) − ε‖²` to the loss. Many maps push the noise onto the data
+  distribution; the penalty should single out the optimal-transport (OT) one.
+- **B. Curl damping.** The method's double-softmax drift field is not a gradient field. Does its rotational
+  part make samples orbit instead of settling? If so, do a Heun step or an EMA target damp it?
+
+![Demo 2: two seeds learn unrelated maps without the penalty, and the same near-OT map with it](demos/figures/02_transport_penalty.png)
+
+## Findings
+
+**A works. With λ = 0.01 the generator learns (nearly) the OT map, and different seeds learn the same map.**
+
+| | 2D toys (bimodal / ring / swiss roll) | Gaussian, d = 2 / 8 / 32 | MNIST latents | Fashion-MNIST latents |
+|---|---|---|---|---|
+| distance from OT, λ = 0 → 0.01 | OT gap 0.52 / 0.78 / 0.87 → 0.02 / 0.07 / 0.17 | ‖f − T*‖² / ‖T* − id‖² 1.61 / 3.37 / 5.02 → 0.07 / 0.14 / 0.45 | OT gap 0.64 → 0.02 | OT gap 0.57 → 0.11 |
+| do two seeds learn the same map? | disagreement 0.9–1.1 → 0.02–0.04 | disagreement 0.7–1.0 → 0.01–0.17 | same digit for the same noise: 10% (chance) → 56% | same class: 10% → 49% |
+| fit, λ = 0 → 0.01 | W2 no worse | depends on the transport scale | FD 54.5 → 58.5 (within noise) | FD 49.1 → 51.5 (significant) |
+
+- **OT gap.** The share of the map's transport that is unnecessary: 0 for an OT map. **Disagreement**: 0 for
+  the same map, 1 for unrelated maps. T* is the closed-form OT map of the Gaussian targets.
+- **The drift alone leaves the map arbitrary.** Without the penalty, 77–87% of the ring and swiss roll
+  transport is wasted.
+- **The penalty is cheap, but λ needs tuning per dataset.** Too much pulls the map toward the identity and
+  hurts the fit. Annealing λ to 0 over the last 20% of training kept most of the OT gain at a smaller fit
+  cost. Switching it off halfway, or scaling it to the drift's size, worked worse.
+- **It does not improve sample quality.** What it buys is a well-defined map, for interpolation, editing and
+  reproducibility across retrains.
+
+**B: the curl is real, but it causes no orbiting, so the dampers have nothing to fix.**
+
+- **The field rotates.** At the generated samples, RMS curl is 25–50% of RMS divergence under the double
+  softmax, about half that under the row softmax alone, and exactly 0 for the unnormalized kernel.
+- **Samples do not orbit.** Late in training they circulate *less* than a random walk with the same steps
+  (coherence 0.10–0.19 against a null of 0.30–0.32; no probe significant). This holds with 4× larger
+  batches too. A generator trained on an exactly curl-free field moves the same way.
+- **Heun has no measurable effect.** The proposed EMA target `(1 − β)V + β(f_θ − f_θ̄)` pushes away from
+  the EMA model's output, acting like momentum: it diverged in all 90 runs. With the sign flipped it damps late jitter,
+  but plain EMA weights give the same or better fit.
+- **The late motion is the map wandering among equally good maps.** The transport penalty from A removes
+  that freedom and shortens late paths by 26–36% at λ = 0.01.
+
+All comparisons are paired over 5 seeds (3 for the extensions), with 95% intervals. Metrics and decision
+rules were fixed before the intervention runs. [`docs/RESULTS.md`](docs/RESULTS.md) has every table and caveat.
+
+## Quick start
+
+```bash
+pip install -r requirements.txt            # torch, numpy, scipy, matplotlib; CPU is enough
+
+python demos/01_drifting_basics.py         # 1-3 min
+python demos/02_transport_penalty.py       # 2 min
+python demos/03_curl_no_orbits.py          # 1 min
+```
+
+Times are for an 8-vCPU cloud machine. Each demo prints its numbers and writes a figure to `demos/figures/`. The
+demos use [`drifting.py`](drifting.py): the datasets, the drift field, a trainer and the metrics, in about
+300 lines. For the same settings and seed it trains bit-for-bit the same model as the full experiment code.
+
+## Demos
+
+### 1. A drifting model fits each toy set
+
+[`demos/01_drifting_basics.py`](demos/01_drifting_basics.py) trains the baseline on the three toy sets.
+The baseline is a 4-layer MLP trained for 2,000 iterations at batch 256, with the double-softmax drift
+summed over τ ∈ {0.05, 0.1, 0.2}. The drift's size E‖V‖² falls as the samples approach the data.
+
+![Demo 1](demos/figures/01_drifting_basics.png)
+
+### 2. The transport penalty selects the OT map
+
+[`demos/02_transport_penalty.py`](demos/02_transport_penalty.py) trains λ = 0 and λ = 0.01, two seeds
+each. Every noise point is colored by its angle, and each output gets the color of the noise point it came
+from (figure at the top).
+- **λ = 0.** Each seed scrambles the colors differently.
+- **λ = 0.01.** Both seeds reproduce the coloring of the exact OT assignment, computed by solving the
+  assignment problem between 2,000 noise points and 2,000 data points.
+
+What it printed (one run per cell, so W2 readings vary by about ±0.1; the 5-seed study found no fit cost):
+
+| | ring, λ = 0 | ring, λ = 0.01 | swiss roll, λ = 0 | swiss roll, λ = 0.01 |
+|---|---|---|---|---|
+| OT gap (seed 0, seed 1) | 0.85, 0.83 | 0.05, 0.11 | 0.84, 0.88 | 0.18, 0.18 |
+| transport / OT cost (1 = optimal) | 6.55, 5.45 | 0.98, 1.05 | 6.93, 9.16 | 1.06, 1.16 |
+| W2 to the data (floor: 0.18 ring, 0.15 swiss roll) | 0.30, 0.39 | 0.19, 0.26 | 0.29, 0.18 | 0.19, 0.20 |
+| disagreement between the two seeds | 0.97 | 0.05 | 0.60 | 0.02 |
+
+### 3. The drift field has curl, but samples do not orbit
+
+[`demos/03_curl_no_orbits.py`](demos/03_curl_no_orbits.py) freezes the batch at iteration 1,500 on the
+ring. It maps the curl of the field one more sample would feel, under three normalizations of the same
+state; derivatives are exact (autograd). It then tests the late paths of 20 fixed noise inputs for
+circulation, against a null that replays each probe's own steps in random order.
+
+![Demo 3](demos/figures/03_curl_no_orbits.png)
+
+What it printed:
+- **Curl.** RMS curl / RMS divergence at the generated samples is 0.50 under the double softmax, 0.15 under
+  the row softmax alone, and 0.00 for the unnormalized kernel. The double softmax's curl sits in lobes
+  around each mode, right where the samples are.
+- **Late paths.** Circulation is 0.16, against 0.32 when each probe's steps are shuffled, and no probe is
+  significant at p < 0.05. The probes jitter in place, sometimes hopping to a neighboring mode, but they do
+  not loop.
+
+## The method, and the two changes
+
+For a generated batch x (which also serves as the negatives) and a data batch y⁺,
+
+```
+logits  = −‖x_i − y_j‖ / τ                     over the columns [y⁺, x], self pairs masked
+A       = sqrt(softmax_rows(logits) ⊙ softmax_cols(logits))
+W⁺, W⁻  = A⁺ · ΣA⁻,  A⁻ · ΣA⁺                   (cross-sum weights)
+V(x_i)  = Σ_j W⁺_ij (y⁺_j − x_i) − Σ_j W⁻_ij (x_j − x_i),   summed over τ ∈ {0.05, 0.1, 0.2}
+loss    = E‖f(ε) − stopgrad(f(ε) + V)‖²  [+ λ E‖f(ε) − ε‖²]          (A)
+```
+
+These are `compute_V` and `train` in [`drifting.py`](drifting.py). `train` also has the Heun target from
+B. The other B variants (the EMA terms, the normalization references and the EMA-weights control) are in
+the experiment code.
+
+## The full study
+
+[`experiments/`](experiments/) holds the code that produced every number in
+[`docs/RESULTS.md`](docs/RESULTS.md), about 680 training runs in all.
+[`experiments/README.md`](experiments/README.md) lists the commands.
+
+- [`docs/proposal.md`](docs/proposal.md): the original experiment proposal.
+- [`docs/PLAN.md`](docs/PLAN.md): the plan fixed before the runs, with every later amendment and its reason.
+- [`docs/RESULTS.md`](docs/RESULTS.md): the full report, with the verdict, all tables and the deviations
+  from the proposal.
+- [`results/`](results/): summary tables and figures.
+  - [`exp_a_transport.png`](results/exp_a_transport.png): arrows ε → f(ε) across λ, metrics against λ,
+    and paired effects.
+  - [`exp_b_curl_and_damping.png`](results/exp_b_curl_and_damping.png): curl maps, probe trajectories and
+    convergence curves.
+  - [`exp_b_effects.png`](results/exp_b_effects.png): paired effects of the dampers.
+  - [`extensions/mnist_samples.png`](results/extensions/mnist_samples.png) and
+    [`extensions/fmnist_samples.png`](results/extensions/fmnist_samples.png): the same noise decoded by
+    different seeds and variants.
+
+![MNIST: the same 36 noise vectors in every panel. Two baseline seeds give unrelated digits; with λ = 0.01 the two seeds give nearly the same digits.](results/extensions/mnist_samples.png)
+
+## Layout
+
+```
+drifting.py              core: data, drift field, curl, trainer, metrics
+demos/                   three runnable demos and their figures
+experiments/             full study: drifting_experiments.py (2D, A and B), extensions.py (Gaussian, MNIST)
+docs/                    proposal, pre-registered plan, full results
+results/                 summary tables and figures from the full study
+```
+
+## Reference
+
+```bibtex
+@article{deng2026drifting,
+  title   = {Generative Modeling via Drifting},
+  author  = {Deng, Mingyang and Li, He and Li, Tianhong and Du, Yilun and He, Kaiming},
+  journal = {arXiv preprint arXiv:2602.04770},
+  year    = {2026}
+}
+```
+
+This repository is an independent study and is not affiliated with the paper's authors.
