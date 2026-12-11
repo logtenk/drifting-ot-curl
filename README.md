@@ -13,8 +13,7 @@ Fashion-MNIST autoencoders.
 - **B. Curl damping.** The method's double-softmax drift field is not a gradient field. Does its rotational
   part make samples orbit instead of settling? If so, do a Heun step or an EMA target damp it?
 - **C. When does the curl circulate?** A follow-up to B. It builds toys where the curl does make samples go
-  round, finds what that hurts, and tests what prevents it. Then it checks what survives on 16-d image
-  latents.
+  round, finds what that hurts, and tests what prevents it.
 
 ![Demo 2: two seeds learn unrelated maps without the penalty, and the same near-OT map with it](demos/figures/02_transport_penalty.png)
 
@@ -83,20 +82,6 @@ hurts weight averaging, not the fit.**
 
 - **One prediction failed.** The swiss roll's leftover map asymmetry at λ = 0.01 is not caused by the curl: a
   curl-free field leaves the same asymmetry.
-- **In 16 dimensions (C6, C7: MNIST and Fashion-MNIST latents) it is diluted, not gone.**
-  - At each point the curl turns one plane, and in 16-d those planes point every which way. The net push on
-    any free plane is 0–0.5%, against 2.1% in the 2D toy.
-  - The map still never settles. With or without curl it wanders, until a fixed noise input lands somewhere
-    unrelated, within about 30,000 steps. On Fashion-MNIST the curl also leaves a spin in one output plane, at
-    every width.
-  - Averaging a nonlinear network's weights gives a sharp new map, not a blur, while the maps stay close. So
-    the decay-0.9999 EMA is safe up to width 512 (on MNIST its FD is 22% better than what it averages). At
-    width 2048, where the map moves faster, it is 86% worse. Averages over 50,000 steps lose 20–81% at
-    width 512.
-  - The harm has two sources, which add: the wandering and, where it survives, the spin. On Fashion-MNIST,
-    removing the curl cuts the long averages' loss 4–8×.
-  - λ = 0.01, kept on, stops both. It keeps even the 50,000-step average harmless up to width 512.
-  - Caveat: the learning rate was the same at every width, so "wider" here also means "bigger steps".
 - **Demo 4** below animates the toy.
 
 ![Experiment C: the affine toy's map turns, the transport penalty locks it, the weight average shrinks as predicted, a rigid template turns, and the MLP shows no handedness-set tilt](results/curl/curl_toys.png)
@@ -203,7 +188,7 @@ the experiment code.
 ## The full study
 
 [`experiments/`](experiments/) holds the code that produced every number in
-[`docs/RESULTS.md`](docs/RESULTS.md), about 980 training runs in all.
+[`docs/RESULTS.md`](docs/RESULTS.md), about 890 training runs in all.
 [`experiments/README.md`](experiments/README.md) lists the commands.
 
 - [`docs/proposal.md`](docs/proposal.md): the original experiment proposal.
@@ -222,9 +207,6 @@ the experiment code.
   - [`curl/curl_toys.png`](results/curl/curl_toys.png) and [`curl/ema_mitigation.png`](results/curl/ema_mitigation.png):
     Experiment C and its fixes. Their tables are [`curl/summary.md`](results/curl/summary.md) and
     [`curl/ema_mitigation.md`](results/curl/ema_mitigation.md).
-  - [`curl/latent.png`](results/curl/latent.png) and [`motion/motion.png`](results/motion/motion.png): C6 and
-    C7 on the 16-d latents (map motion, spin, and long weight averages). C7's tables are in
-    [`motion/summary.md`](results/motion/summary.md).
   - [`curl/explainer/`](results/curl/explainer/): an interactive page. It shows the drift field with its curl, a
     loop you can resize to read the net push, the toy training (the model beside its weight average), and the
     fixes. Serve it with `python -m http.server -d results/curl/explainer`, then open http://localhost:8000.
@@ -237,7 +219,7 @@ the experiment code.
 drifting.py              core: data, drift field, curl, trainer, metrics
 demos/                   four runnable demos and their figures
 experiments/             full study: drifting_experiments.py (2D, A and B), extensions.py (Gaussian, MNIST),
-                         curl_toys.py (C1-C6), map_motion.py (C7)
+                         curl_toys.py (C)
 docs/                    proposal, pre-registered plan, full results
 results/                 summary tables and figures from the full study
 ```

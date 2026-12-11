@@ -3,8 +3,8 @@
 Proposal: [`proposal.md`](proposal.md). Metrics, controls and decision rules were fixed in [`PLAN.md`](PLAN.md)
 before the intervention runs; its "Amendments" list every later change and why. Code:
 `experiments/drifting_experiments.py` (baseline, Experiments A and B), `experiments/extensions.py`
-(Gaussian ground truth, MNIST, Fashion-MNIST), `experiments/curl_toys.py` (Experiment C, C1–C6) and
-`experiments/map_motion.py` (C7). File paths below are relative to the repository root.
+(Gaussian ground truth, MNIST, Fashion-MNIST) and `experiments/curl_toys.py` (Experiment C). File paths
+below are relative to the repository root.
 
 ## Verdict
 
@@ -63,33 +63,7 @@ the map, not the fit.**
   - These do not: λ = 1e-3, and λ switched off halfway.
   - Heun helps partly.
   - λ annealed over the last 20% leaks: the averaged model's MMD² ends 19% above the live model's.
-- **In 16 dimensions it is diluted, but not gone** (C6 and C7, MNIST and Fashion-MNIST latents).
-  - **Why diluted.** At each point the curl is a rotation in one plane, and in 16-d those planes point at
-    random. So the push on any free plane is 0–0.5%, against 2.1% for the 2D pinwheel.
-  - **What survives.**
-    - The maps diffuse until they are unrelated within about 3×10⁴ steps, with or without curl.
-    - On Fashion-MNIST, a curl-driven spin in one output plane appears at every width.
-  - **The decay-0.9999 weight EMA of an MLP survives up to width 512** (it helps on MNIST). The weight average
-    of a nonlinear network is a sharp map, not a blend.
-  - **At width 2048 it does not.** On Fashion-MNIST its FD is 86% worse than the checkpoints it averages (18%
-    curl-free, 6% with λ).
-    - The wider map moves faster, at a fixed learning rate. It leaves the linearly connected region within the
-      EMA's horizon.
-  - **Longer averages are hurt.** Over 50,000 steps a weight average loses 20–81% in FD at width 512, and
-    465% at width 2048.
-  - **The harm has two sources, which add** (post hoc, from the C7 tables).
-    - **Wandering**, with or without curl. On MNIST, where the MLPs do not spin, it is the only source: the
-      decay-0.9999 EMA is unharmed, and a 50,000-step average loses 20% (27% curl-free).
-    - **The spin that survives.** On Fashion-MNIST, removing the curl cuts the 50,000-step average's loss from
-      81% to 20% at width 512 and from 465% to 59% at width 2048, and the decay-0.9999 EMA's loss at width 2048
-      from 86% to 18%.
-    - So 16 dimensions dilute the curl's push, but not the effect of the spin that survives it.
-  - **A generator linear in its weights pays at once.** On Fashion-MNIST its decay-0.9999 average is 31%
-    worse in FD.
-  - **λ = 0.01 kept on removes the spin.** Up to width 512 it also removes the long-window loss. At width 2048
-    it cuts the loss without removing it (decay-0.9999 average +6% instead of +86%).
-  - **Feature-space drifting cannot add curl**: an encoder only re-expresses it.
-- **C4's fresh prediction failed.** The swiss roll's leftover map asymmetry at λ = 0.01 is not caused by
+- **The one fresh prediction failed.** The swiss roll's leftover map asymmetry at λ = 0.01 is not caused by
   the curl: a curl-free field leaves the same asymmetry.
 
 ## Setup
@@ -538,285 +512,6 @@ the live one; prediction (1 − d)/|1 − d e^{iω}| from each run's own rate ω
   at η = 1, Heun is not a small correction. It also evaluates the field at x + V, a full jump toward the local
   data, where the swirl is apparently weaker. So it changes the field, not only the step.
 
-### C6: does it happen in 16 dimensions? (PLAN.md amendment 11)
-
-- **Setup.**
-  - Data: the 16-d MNIST autoencoder latents from the extensions, with their temperatures and FD scoring.
-  - Generators: an affine one, which can't fit the latents and has 120 free rotation planes, and the
-    extensions' MLP (hidden 512).
-  - Fields: the double softmax, and a curl-free control rescaled in each batch to the same RMS. The raw
-    unnormalized field is about 1e-10 in 16-d, too small for Adam.
-  - Training: 60,000 iterations, 3 seeds.
-- **Outputs.** Table: `results/curl/latent.md`. Figure: `results/curl/latent.png`.
-
-| generator, field | field rotation share | map motion α | net rotation (rad per 1k it.; coherence) | EMA 0.9999 spread | FD, model → EMA 0.9999 | verdict (rule) |
-|---|---|---|---|---|---|---|
-| affine, double softmax | 0.37 | 0.56 | 0.088 (0.28) | 0.94 | 215 → 228 | wandering |
-| affine, curl-free | 0 | 0.40 | 0.039 (0.14) | 0.99 | 315 → 320 | wandering |
-| MLP, double softmax | 0.37 | 0.28 | — | 0.98 | 41.7 → 39.2 | settled |
-| MLP, curl-free | 0 | 0.26 | — | 0.64 | 64.6 → 58.8 | settled |
-
-- **The curl carries over.** The rotational part of the drift's Jacobian is 37% of its symmetric part, the
-  same order as curl/div in 2D (0.25–0.5). The curl-free control gives exactly 0.
-- **The affine generator stirs, but weakly and noisily.**
-  - Its net rotation grows at 0.088 rad per 1,000 steps, 2.3× the curl-free control. It is concentrated in a
-    few planes: 1.9 and 1.5 rad over the late window in the top two.
-  - Post hoc, not pre-registered: the net rotation grows with time to the power 0.76, against 0.56 for the
-    control (½ is a random walk). So a steady component sits on top of a random walk.
-  - By the pre-registered rule it is "wandering", not steady stirring (coherence 0.28, α 0.56).
-- **Its long average pays a little.**
-  - It keeps 94% of the spread, and its FD is 6% worse, in all 3 seeds. The control loses 1% of its spread
-    and 2% in FD.
-  - That is below the rule's harm threshold (spread < 0.9), and far from the 2D toy's 62% loss. The
-    prediction (steady stirring with some harm) half held.
-- **The MLP's map moves a lot but does not stir.**
-  - With either field, fixed noise inputs move by half the output spread every 500 steps, mostly back and
-    forth (α 0.28).
-  - Its long weight average fits better than the model (FD 41.7 → 39.2), even though it decodes the same noise
-    to different digits.
-  - Averaging a network's weights is not averaging its outputs, so the blur of the linear toy does not carry
-    over directly.
-  - The curl-free MLP's average shrinks to 64% of the spread but fits better, because the live model was too
-    spread out (latent W2 6.09 → 2.13).
-- **In 16 dimensions the effect is diluted.** The curl is just as large, but its push spreads over many planes
-  and competes with noise. The 2D toy's large effect needed a linear generator, one free plane and a clean
-  chiral push. Image-scale models remain untested; this test suggests a second-order issue for neural
-  generators.
-
-### C7: is the late map motion on image latents harmless? (PLAN.md amendment 12)
-
-- **Why.** An outside review of C6 made four claims:
-  - clean rotation should fade in high dimensions, because the curl's local rotations pull in conflicting
-    planes;
-  - a long EMA could still suffer, from diffusion of the map along its free directions or from a coherent spin
-    hidden in a few planes;
-  - averaging the weights of a nonlinear network across maps that have drifted apart breaks linear mode
-    connectivity;
-  - feature-space drifting (used at scale) could add a skew bias through the encoder's Jacobian.
-
-  It proposed three checks: MSD against lag, the antisymmetric lag covariance, and an underfitting long-EMA
-  stress test. C7 runs them on the MNIST and Fashion-MNIST latents and adds field-level measurements. It also
-  resolves a confound in C6: its MLP was still improving late, so a long EMA's lag was mixed with any
-  averaging harm.
-- **Sources.**
-  - Plan: PLAN.md amendment 12. Its rules and predictions were written before the full-length runs.
-  - Code: `experiments/map_motion.py`.
-  - Tables: `results/motion/summary.md` (motion, spin, averages, midpoints, long windows, weight travel), plus
-    `fieldgeom.md`, `torque.md` and `pullback.json`.
-  - Figures: `results/motion/motion.png` and `motion_samples.png`.
-- **Design.**
-  - Generators: affine (the positive control), and MLPs of width 16, 64 and 512.
-  - Fields: the double softmax; the size-matched curl-free field; the double softmax with λ = 0.01.
-  - Training: 100,000 iterations, 3 seeds, paired. Late window: the second half.
-  - Measurements: 256 probe noise vectors, snapshotted every 10 iterations; checkpoints every 10,000
-    iterations of the late window.
-- **One control is broken.** The curl-free field cannot fit with the narrow MLPs (latent W2 above 50, and
-  some runs blow up). For widths 16 and 64 only the λ comparison is used.
-
-**Field level: why clean rotation fades in 16 dimensions.**
-- **The curl at each point is a single plane.**
-  - For softmax weights, ∇log W_j = a_j u_j + b_s, where u_j is the unit vector from q to point j and b_s is
-    shared by one side s.
-  - The u_j u_jᵀ terms are symmetric. So the skew part of the drift's Jacobian is ½ Σ_s (V_s b_sᵀ − b_s V_sᵀ):
-    rotations in the planes spanned by each side's pull and the gradient of its normalizer.
-  - For the unnormalized field b_s = 0, which is why it has no curl.
-  - Measured in 16-d: 99–100% of the local curl lies in one plane, for every data set and generator
-    (`results/motion/fieldgeom.md`).
-- **In 16-d those planes point every which way.** Between two points, the mean |cos| of their rotation planes
-  is 0.067–0.086, against 0.066 for random planes.
-  - Even in 2-D the local curls mostly cancel by sign: from point to point their sense looks random, and the
-    net push is only 2% (C1).
-  - In 16-d they also cancel by orientation. A randomly oriented plane projects onto any fixed plane with an
-    RMS of about 1/12.
-- **So the global push on any free plane all but vanishes** (C1 generalized; `results/motion/torque.md`).
-  - Take an isotropic Gaussian matched to the data, so that rotating it in any plane changes nothing.
-  - The strongest plane, chosen on half the batches and measured on the other half, gets:
-    - MNIST: +0.09 ± 0.12% (curl-free null −0.17 ± 0.12);
-    - Fashion-MNIST: +0.51 ± 0.17%;
-    - 2-D pinwheel: 2.07 ± 0.38%, which reproduces C1's 2.2.
-- **Most of the 16-d curl comes from the column softmax.** The row softmax alone has a rotation share of
-  0.04–0.09, against 0.4–0.5 for the double softmax.
-- **Feature-space drifting cannot create curl.**
-  - At scale V is computed on features y = φ(x) and reaches x as J_φᵀ V(φ(x)).
-  - The Hessian terms of its Jacobian are symmetric, so skew = J_φᵀ skew(J_V) J_φ exactly. Checked on a random
-    smooth encoder to 4e-15.
-  - A curl-free feature field stays curl-free in x (rotation share 7e-16).
-  - An encoder re-expresses the feature-space curl. It cannot add a skew bias of its own.
-
-**Map motion: diffusion until the maps are unrelated. λ turns it into a plateau.**
-- **The MLP-512's map forgets which noise goes where.** Decorrelation r is 0 for the same map and 1 for two
-  unrelated maps. At a lag of 10⁴ it is 0.62 (MNIST) and 0.74 (Fashion-MNIST); at 3×10⁴, 0.84 and 1.00.
-  Meanwhile FD stays flat.
-- **This is not the curl.** The curl-free field moves the map as much (0.66 and 0.72).
-- **λ = 0.01 gives a true plateau**: r(10⁴) = 0.11 and 0.14, nearly flat beyond that.
-- **The narrow MLPs move less**: r(10⁴) of 0.09–0.46.
-- **The bottleneck made the fit worse, not the measured drift larger.** The narrow MLPs fit worse (MNIST FD
-  80 against 35–45 for width 512). But the late E‖V‖² is 0.04–0.09 of the output variance at every width,
-  probably because minibatch noise dominates it.
-- **A flaw in the pre-registered rule.**
-  - By MSD slope over lags of 1,000–10,000, the MLP-512 is "diffusive" (0.42 and 0.55), and the curl-free
-    MLP-512 is "bounded" (0.40 and 0.33).
-  - That "bounded" is saturation, not a plateau: the slope flattens as r approaches 1. The slope rule cannot
-    tell the two apart. The level r(10⁴) can.
-
-**Hidden spin: yes on Fashion-MNIST, at every width. On MNIST, only for the linear generator.**
-
-| generator (double softmax) | MNIST: consistency (min); rate | Fashion-MNIST: consistency (min); rate | verdict (rule), MNIST / Fashion-MNIST |
-|---|---|---|---|
-| affine | 0.77 (0.69); +0.054 | 0.96 (0.92); +0.093 | spin / spin |
-| MLP-16 | 0.16 (0.00); +0.005 | 0.69 (0.53); +0.045 | none / spin |
-| MLP-64 | 0.00 (−0.34); −0.002 | 0.85 (0.80); +0.067 | none / spin |
-| MLP-512 | −0.06 (−0.14); −0.005 | 0.75 (0.67); +0.081 | none / spin |
-
-Consistency is the cosine between the two halves' antisymmetric lag covariance at a lag of 1,000; 1 means one
-plane turning steadily. The rate is the cross-validated rotation of the top plane, in rad per 1,000 iterations.
-- **It is the curl.** With λ = 0.01 or the curl-free field, no generator passes the rule on either data set.
-  Among the fits that work, the highest mean consistency is 0.41. The broken curl-free MLP-16 on MNIST reaches
-  0.54, but its minimum is 0.27.
-- **The spin lives in one output plane.** For the Fashion-MNIST MLP-512, the top plane carries 90% of the
-  antisymmetric part and 41% of the probes' motion.
-- **Its rate is the size the review warned about.** 0.045–0.093 rad per 1,000 iterations is about 10⁻⁴ rad
-  per step.
-- **The data decide, not the generator.** The ordering follows the field-level push: Fashion-MNIST 0.5%,
-  MNIST about 0.
-- **The diagnostic agrees with the direct measure.** For the affine generator, C6's input-space measure flags
-  the same runs (net 0.16 and 0.085 rad per 1,000 iterations; coherence 0.37 and 0.27).
-- **Estimates at a lag of 10,000 are noise.** Their angles land near ±π for every field, the nulls included.
-  The rule uses a lag of 1,000.
-
-**The long weight average: protected by the network's nonlinearity, but only over a limited window, which
-shrinks as the map speeds up.**
-- **The decay-0.9999 EMA, against the checkpoints it averages** (their EMA-weighted mean, "lag-matched"):
-  - MNIST: the average helps. FD is −22% (MLP-512) and −6% (MLP-64), and neutral for MLP-16. C6's mixed
-    numbers were lag, not averaging harm.
-  - Fashion-MNIST:
-    - neutral for MLP-512 and MLP-16 (+3% each);
-    - "harm" by the rule for MLP-64 (+6%, worse in every seed);
-    - the curl-free MLP-512 also meets the rule (+7%), so this is not specific to the curl.
-  - λ = 0.01: the average helps (MLP-512: −16% and −4%).
-- **The affine generator is the linear case: its weight average is its output average.**
-  - Fashion-MNIST: the average keeps 83% of the spread and FD is 31% worse. That is C2's failure, in 16-d.
-  - MNIST: 95% of the spread, FD +4%.
-- **For an MLP, averaging the weights is not averaging the outputs.**
-  - The output average of the same noise blurs. For the MLP-512, its spread falls to 0.70 and 0.66 of the
-    live model's, and its FD is 133 and 151, against 34.5 and 46.7 for the weight average.
-  - The weight midpoint of two checkpoints is a new sharp map, not a blend of the two. κ, the midpoint's
-    distance from the blend relative to half the gap between the maps, is 0.8–1.1 at a lag of 10,000. It is 0
-    for a generator linear in its weights.
-- **That holds only while the weights stay linearly connected.** Weight midpoints of two checkpoints, MLP-512,
-  double softmax:
-
-| lag (iterations) | MNIST: r; FD endpoints → weight midpoint | Fashion-MNIST: r; FD endpoints → weight midpoint |
-|---|---|---|
-| 10,000 | 0.61; 44.6 → 36.9 | 0.74; 46.6 → 47.2 |
-| 30,000 | 0.84; 44.2 → 46.0 | 0.97; 46.6 → 72.1 |
-| 50,000 | 0.89; 42.1 → 58.4 | 0.95; 46.8 → 105.7 |
-
-  - **Uniform weight averages of the late checkpoints agree.** FD against the checkpoints' mean, MLP-512,
-    MNIST / Fashion-MNIST:
-    - 10,000-iteration window: −23% / −1%;
-    - 20,000: −20% / −2%;
-    - 50,000: +20% / +81% (seed ranges −13 to +59% and +37 to +119%).
-  - **λ = 0.01 keeps even the 50,000 window harmless**: −13% / +2%.
-  - **The curl-free field degrades too**, but on Fashion-MNIST less than the double softmax (+20% against +81%).
-  - **So the review's mode-connectivity concern is right, for windows longer than the connected stretch.**
-    Here that stretch is 2–3×10⁴ iterations, and shorter where the map spins. A decay-0.9999 EMA sits inside
-    it.
-- **Width** (follow-up, Fashion-MNIST only, on a GPU; added to amendment 12 before its runs).
-  - **κ keeps rising with width**: 0.37 → 0.72 → 1.08 → 1.39 for widths 16, 64, 512 and 2048 (on MNIST,
-    0.08 → 0.21 → 0.84 for 16 to 512).
-    - Under Adam, wider networks travel further in weight space.
-    - So the weight average never turns into the blurring output average. There is no lazy, nearly linear
-      regime here.
-  - **But at width 2048 the weights leave the linearly connected region within 10⁴ steps, and the
-    decay-0.9999 EMA pays for it.**
-
-| Fashion-MNIST, double softmax, width | 16 | 64 | 512 | 2048 |
-|---|---|---|---|---|
-| decorrelation r(10⁴) | 0.22 | 0.46 | 0.74 | 0.94 |
-| spin: consistency; rate (rad per 1,000 it.) | 0.69; 0.045 | 0.85; 0.067 | 0.75; 0.081 | 0.84; 0.156 |
-| weight midpoint at a 10,000 lag: FD vs its endpoints | +0% | +1% | +1% | +36% |
-| decay-0.9999 weight EMA: FD vs lag-matched | +3% | +6% | +3% | **+86%** (worse in every seed) |
-
-  - **The damage is mostly the curl's.** At width 2048:
-    - the double softmax's average has FD 84.9 against 45.7 lag-matched, and MMD² 27× higher;
-    - with the curl-free field the average pays +18%; with λ = 0.01, +6%.
-  - **Over a 50,000 window, uniform weight averages lose** 465% (double softmax), 59% (curl-free) and 21% (λ).
-  - **Confound: the learning rate was fixed at 1e-3 for every width.**
-    - Wider networks then move their maps faster per step: r at a lag of 100 is 0.05 at width 512 and 0.13 at
-      2048.
-    - At scale the learning rate is tuned per width, so width alone does not predict the harm.
-    - What does is the map's speed against the EMA's horizon, which r(10⁴) measures directly.
-    - For the MLPs, the decay-0.9999 average cost at most 7% while r(10⁴) was 0.74 or less, and 86% at 0.94.
-    - A generator linear in its weights pays at much lower r: the affine one paid 31% at 0.30.
-  - **Measurement caveat: a few probes far out in the noise tail spike at width 2048.** MSD is a mean, so it is
-    sensitive to them.
-    - For λ = 0.01, the 256-probe r(10⁴) is 0.69, but 0.14 on the 64 stored probes (median 0.11).
-    - The double-softmax value holds on that subset: 0.89–1.04, medians 0.79–0.95.
-  - **Predictions for this follow-up:**
-    - "κ falls with width" failed: it rises.
-    - "The weight average stays clearly better than the output average" held: 84.9 against 263.
-    - "Neutral or better against lag-matched" failed: +86%.
-
-**Two sources of harm, which add: wandering and spin** (post hoc, read off the tables above). FD change of the
-weight average: the decay-0.9999 EMA against lag-matched, the 50,000 window against its checkpoints' mean.
-
-| | spin (rate, rad per 1,000 it.) | decay-0.9999 EMA: double softmax / curl-free | 50,000 window: double softmax / curl-free / λ |
-|---|---|---|---|
-| MNIST, MLP-512 | none | −22% / −17% | +20% / +27% / −13% |
-| Fashion-MNIST, MLP-512 | 0.081 | +3% / +7% | +81% / +20% / +2% |
-| Fashion-MNIST, MLP-2048 | 0.156 | +86% / +18% | +465% / +59% / +21% |
-
-- **Wandering does not need the curl.** On MNIST, where the MLPs do not spin, the curl-free field is no better.
-  There wandering is the only source, and it only hurts windows longer than the linearly connected stretch.
-- **Where a spin survives, it does most of the long-window damage.** On Fashion-MNIST the curl-free field cuts
-  the loss 4–8×.
-  - At width 512 the curl-free field does not help windows up to 20,000 (it is slightly worse: +4% and +9%,
-    against −1% and −2%). Its help appears at 30,000–50,000. At width 2048, where the spin is twice as fast,
-    it shows inside the decay-0.9999 EMA's horizon. That fits a rotation, whose damage grows with the angle it
-    turns inside the window.
-  - The fit is only qualitative. By the pre-registered threshold (0.048 rad per 1,000 it.), the width-512 spin
-    should already hurt the decay-0.9999 EMA, and it does not, probably because only one of 16 output planes
-    turns.
-- **The spin's motion is worse in kind, not only in amount.** r saturates near 1, so late on it cannot tell
-  the two apart. But:
-  - at a 30,000 lag, the Fashion-MNIST MLP-512 map moves further with the curl (r 0.97 against 0.76
-    curl-free); on MNIST it is the reverse (0.84 against 0.98);
-  - at matched r, the curl's motion breaks the weight midpoint more: width 2048, lag 30,000, r 0.97 and 0.95,
-    weight-midpoint FD 168 against 69 (endpoints about 47).
-- **Caveats.**
-  - On MNIST the curl-free MLP-512 fits worse (FD 84 against 45), so there the comparison is between unequal
-    models; the relative damage is about the same. On Fashion-MNIST the fits are equal (FD 46–48).
-  - λ cuts both the wandering and the spin, so it cannot say which one mattered.
-
-**What C7 says about the review.**
-
-| claim | verdict |
-|---|---|
-| Clean rotation fades in high-d, because local curls pull in conflicting planes | **Holds at field level.** The curl is one plane per point, oriented at random across points, and the best free plane gets 0–0.5% of push against 2.1% in 2-D. But a generator linear in its weights still spins cleanly on Fashion-MNIST (consistency 0.96), and its long average pays 31% in FD. And where an MLP's spin survives, on Fashion-MNIST, it does most of the long-window damage: removing the curl cuts it 4–8×. |
-| The MNIST back-and-forth: bounded jitter or diffusion? | **Diffusion**, until the maps are unrelated (r 0.8–1.0 at 3×10⁴ iterations). Without curl it is the same. λ makes it a plateau. |
-| Coherent spin hidden in a few planes | **Present on Fashion-MNIST** at every width, curl-driven, in one output plane. **Absent on MNIST** for the MLPs. |
-| This will hurt a long EMA at scale | **Up to width 512, not the decay-0.9999 EMA**: it helps on MNIST and costs at most 7% on Fashion-MNIST. **At width 2048 it does: FD +86%**, mostly through the curl (curl-free +18%, λ +6%). Longer windows (50,000: +20% and +81% at width 512) hurt, and so does any generator linear in its weights. Two sources add: wandering, the only one on MNIST, and the Fashion-MNIST spin, which does most of the damage there. |
-| Averaging the weights of drifted maps breaks linear mode connectivity | **Yes**: beyond 2–3×10⁴ iterations at widths up to 512, and within 10⁴ at width 2048. Inside that window the nonlinearity is what protects the average: the weight midpoint is a sharp map, while the output average blurs. |
-| Feature-space drifting adds a skew bias through the encoder Jacobian | **No.** skew(J_x) = J_φᵀ skew(J_V) J_φ exactly. An encoder re-expresses the curl; it cannot create it. |
-| A small anchoring term suppresses both | **Yes, largely.** λ = 0.01 removes the spin and cuts r(10⁴) 2.7–30×. Up to width 512 even the 50,000-iteration average does not hurt. At width 2048 it cuts the decay-0.9999 average's loss from 86% to 6%. |
-
-- **Predictions (amendment 12).**
-  - Held:
-    - 1: the affine generator spins on both data sets; its curl-free control does not.
-    - 5: λ cuts r(10⁴) at least in half everywhere and removes the spin; its average helps or is neutral.
-    - 7: the pullback identity.
-  - Partly held:
-    - 2: diffusive and strongly decorrelated, the output average blurs and the weight average does not. But
-      the Fashion-MNIST MLP-512 spins.
-    - 3: the narrow MLPs' motion is diffusive and spins on Fashion-MNIST, harmlessly except MLP-64's +6%. But
-      their measured residual is not larger.
-    - 4: the curl-free fields never spin. Their motion class differs by the letter of the rule, because of the
-      saturation flaw above and the affine spin on Fashion-MNIST.
-  - Failed:
-    - 6: weight midpoints have a barrier beyond a lag of 10,000.
-    - 8: Fashion-MNIST spins where MNIST does not.
-
 ### What Experiment C shows
 
 - **The curl can make samples circulate, but only with all three ingredients.** Remove any one and it does not:
@@ -825,32 +520,17 @@ weight average: the decay-0.9999 EMA against lag-matched, the 50,000 window agai
   - a 2D MLP fits well enough that V, and with it the push, is too small.
 
   That is why Experiment B found no orbiting.
-- **The harm is to the map, not to the fit.** A stirred map never settles.
-  - For a generator linear in its weights, anything that averages the weights over time pays, and a long EMA
-    pays most.
-  - For an MLP, a weight average only pays once its window outgrows the stretch over which the weights stay
-    linearly connected (C7: 2–3×10⁴ iterations).
+- **The harm is to the map, not to the fit.** A stirred map never settles. Anything that averages weights over
+  time pays for it, and a long EMA pays most.
 - **When the distribution itself turns, the fit cost stays small (≤ 2% MMD² here).** The curl only wins
   directions the fit barely cares about. Large fit damage would need a non-gradient part that dominates the
   restoring force. That is what GANs look like near equilibrium, and drifting is built far from it.
 - **Pinning the free direction is the remedy.** The transport penalty or a matched EMA-pull both do it (C5),
   and either has to stay on through the averaging window. The penalty pins the map at a tilt.
-- **At scale (still untested at image scale; C7 is 16-d).**
-  - **The clean single-plane rotation fades.** In 16-d the curl's local planes point at random.
-  - **Two weaker forms survive:**
-    - the map diffuses until it is unrelated to itself within about 3 EMA horizons, with or without curl;
-    - on data with a residual push, there is a curl-driven spin in one output plane.
-  - **They add.** Wandering alone (MNIST) hurts only windows longer than the connected stretch. Where the spin
-    survives (Fashion-MNIST), it does most of the long-window damage: removing the curl cuts it 4–8×.
-  - **A decay-0.9999 weight EMA of an MLP was hurt only when the map moved fast enough** to decorrelate within
-    the EMA's horizon. That happened at width 2048 (r(10⁴) = 0.94, FD +86%), and with longer windows at every
-    width.
-  - **Three cheap checks for a real model**, all from stored outputs of fixed noise and saved checkpoints:
-    1. the decorrelation r at the EMA's horizon;
-    2. the antisymmetric lag covariance, with its half-split consistency;
-    3. the FD of the weight midpoint of two checkpoints one averaging window apart.
-
-    If any of them fires, keep a small transport penalty on through the averaging window.
+- **At scale (untested).** Capacity-limited image generators never reach V = 0, and image data has no mirror
+  symmetry to cancel the push. So late-training stirring and a long-EMA penalty could appear there.
+  - Check 1: whether f(ε) keeps changing for fixed ε while the sample statistics stay flat.
+  - Check 2: whether EMA decays of 0.999 and 0.9999 differ in sample spread.
 
 ## Deviations from the proposal, and integrity notes
 
@@ -868,15 +548,6 @@ weight average: the decay-0.9999 EMA against lag-matched, the 50,000 window agai
   - Experiment C (amendment 9) is also exploratory.
   - Its rules were written before the 5-seed runs, but after a 2-seed scratch check of C2 and C3. C4 was the
     only fresh prediction, and it failed.
-  - C7 (amendment 12) is exploratory, but its rules and 8 predictions came before any full-length run, after
-    only a 1,200-iteration code check.
-    - Three analyses were added during the runs but before their outputs were seen: the weight-travel and κ
-      table, the long-window averages, and the 16-d push (`torque`).
-    - The width-2048 follow-up was added after the Fashion-MNIST table, with its prediction written first.
-    - The split of the harm into wandering and spin was read off the finished tables, post hoc.
-    - Two flaws are reported rather than patched:
-      - the MSD-slope rule mistakes saturation for a plateau;
-      - the curl-free control does not fit with the narrow MLPs.
 - **Bugs found and fixed during the work:**
   - A file-naming bug (`Path.with_suffix` on names with dots) let dotted Experiment B variants overwrite each
     other mid-sweep. It was caught at run 138; the 6 affected files were deleted and the variants rerun.
@@ -890,7 +561,7 @@ weight average: the decay-0.9999 EMA against lag-matched, the 50,000 window agai
     the normalization references.
   - Run on x86 cloud CPUs: the EMA-push, normalization-reference and EMA-weights-control runs, the κ runs,
     all extensions, and all of Experiment C, its reports included.
-  - Run on a GPU: the large-batch check, and C7's width-2048 runs (their evaluations on its CPU).
+  - Run on a GPU: the large-batch check.
   - Pairing (same initial weights, same noise and data batches per seed) holds on every machine, but the
     numbers are not bit-identical across machines.
 - **Statistics.** Many paired comparisons; single "*" marks are 95% intervals that don't correct for
@@ -901,11 +572,9 @@ weight average: the decay-0.9999 EMA against lag-matched, the 50,000 window agai
 
 - **Laptop CPU.** About 300 of the 2D runs (around 1 minute each on one core, 9 in parallel), plus the
   reports and figures of Experiments A and B and the extensions.
-- **Rented cloud machines.** Everything else: 40 jobs on CPU pods (2–32 vCPU) and a small GPU (RTX PRO 4000),
-  about 465 machine-minutes in total, about $5.
-  - Experiment C: 25 of these jobs, about 340 minutes and $3.97.
-  - C7 alone: 18 jobs, 285 minutes and $3.46. Its longest job, the width-2048 runs on the GPU, took
-    105 minutes.
+- **Rented cloud machines.** Everything else: 19 jobs on CPU pods (2–32 vCPU) and a small GPU (RTX PRO 4000),
+  about 150 machine-minutes in total, about $1.35. No single job took more than 15 minutes.
+  - Experiment C: 6 of these jobs, about 37 minutes and $0.36.
 
 ## Files
 
@@ -920,29 +589,17 @@ weight average: the decay-0.9999 EMA against lag-matched, the 50,000 window agai
 - `results/extensions/`: `gaussian_ot.md`, `mnist.md`, `fmnist.md`, `agreement.md`, `mnist_samples.png`,
   `fmnist_samples.png`.
 - `experiments/curl_toys.py`: Experiment C.
-  - `sweep` and `report` run C1–C4. `mitigate` runs C5 and its report. `latent` runs C6 and its report.
+  - `sweep` and `report` run C1–C4. `mitigate` runs C5 and its report.
   - `viz` and `viz-c5` build the explainer's data.
   - It adds to `drifting_experiments.py`: the pinwheel and mirrored datasets, the size-matched curl-free field
     (`none-m`), the `jac_skew` metric and the `skew-*` variants.
 - `results/curl/`: Experiment C.
   - `summary.md`, `curl_toys.png`: C1–C4.
   - `ema_mitigation.md`, `ema_mitigation.png`: C5.
-  - `latent.md`, `latent.png`: C6.
   - `explainer/`: an interactive page with the field and its curl, the toy training, and C5. It loads
     `viz.json` from beside it, so serve the folder (`python -m http.server -d results/curl/explainer`) and open
     http://localhost:8000.
-- `experiments/map_motion.py`: C7. Its subcommands:
-  - `run`: training, motion, spin and averages, with `--gens`; set `C7_DEVICE=cuda` for width 2048;
-  - `connect`: weight vs output midpoints;
-  - `longavg`: uniform averages over long windows;
-  - `fieldgeom`: where the curl lives;
-  - `torque`: C1 in d dimensions;
-  - `pullback`: the feature-space identity;
-  - `report`.
-- `results/motion/`: C7.
-  - Tables: `summary.md`, `fieldgeom.md` (with `.json`), `torque.md` (with `.json`), `pullback.json`.
-  - Figures: `motion.png`, `motion_samples.png`.
-- Not in the repository (too large): the per-run caches `results/runs/`, `results/extensions/runs/` and
+- Not in the repository (about 500 MB): the per-run caches `results/runs/`, `results/extensions/runs/` and
   `results/curl/runs/`
-  and `results/motion/runs/` (each run's config, metrics, history, trajectories and, for the extensions and C7, weights), and the MNIST
+  (each run's config, metrics, history, trajectories and, for the extensions, weights), and the MNIST
   autoencoders and latents. `experiments/README.md` lists the commands that recreate them.
