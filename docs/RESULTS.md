@@ -79,7 +79,7 @@ the map, not the fit.**
     465% at width 2048.
   - **The harm has two sources, which add** (post hoc, from the C7 tables).
     - **Wandering**, with or without curl. On MNIST, where the MLPs do not spin, it is the only source: the
-      decay-0.9999 EMA is unharmed, and a 50,000-step average loses 20% (27% curl-free).
+      decay-0.9999 EMA is unharmed, and a 50,000-step average loses 20% (26% curl-free).
     - **The spin that survives.** On Fashion-MNIST, removing the curl cuts the 50,000-step average's loss from
       81% to 20% at width 512 and from 465% to 59% at width 2048, and the decay-0.9999 EMA's loss at width 2048
       from 86% to 18%.
@@ -763,7 +763,7 @@ weight average: the decay-0.9999 EMA against lag-matched, the 50,000 window agai
 
 | | spin (rate, rad per 1,000 it.) | decay-0.9999 EMA: double softmax / curl-free | 50,000 window: double softmax / curl-free / λ |
 |---|---|---|---|
-| MNIST, MLP-512 | none | −22% / −17% | +20% / +27% / −13% |
+| MNIST, MLP-512 | none | −22% / −17% | +20% / +26% / −13% |
 | Fashion-MNIST, MLP-512 | 0.081 | +3% / +7% | +81% / +20% / +2% |
 | Fashion-MNIST, MLP-2048 | 0.156 | +86% / +18% | +465% / +59% / +21% |
 
@@ -901,10 +901,10 @@ weight average: the decay-0.9999 EMA against lag-matched, the 50,000 window agai
 
 - **Laptop CPU.** About 300 of the 2D runs (around 1 minute each on one core, 9 in parallel), plus the
   reports and figures of Experiments A and B and the extensions.
-- **Rented cloud machines.** Everything else: 44 jobs on CPU pods (2–32 vCPU) and a small GPU (RTX PRO 4000),
-  about 490 machine-minutes in total, about $5.
-  - Experiment C: 29 of these jobs, about 365 minutes and $4.02.
-  - C7 alone: 22 jobs, 309 minutes and $3.51. Its longest job, the width-2048 runs on the GPU, took
+- **Rented cloud machines.** Everything else: 46 jobs on CPU pods (2–32 vCPU) and a small GPU (RTX PRO 4000),
+  about 495 machine-minutes in total, about $5.
+  - Experiment C: 31 of these jobs, about 370 minutes and $4.03.
+  - C7 alone: 24 jobs, 315 minutes and $3.52. Its longest job, the width-2048 runs on the GPU, took
     105 minutes.
 
 ## Files
@@ -939,10 +939,10 @@ weight average: the decay-0.9999 EMA against lag-matched, the 50,000 window agai
   - `torque`: C1 in d dimensions;
   - `pullback`: the feature-space identity;
   - `report`;
-  - `overview`: the README's two summary figures.
+  - `overview`: the README's three summary figures.
 - `results/motion/`: C7.
   - Tables: `summary.md`, `fieldgeom.md` (with `.json`), `torque.md` (with `.json`), `pullback.json`.
-  - Figures: `motion.png`, `motion_samples.png`; `overview.png` and `overview_samples.png` summarize them.
+  - Figures: `motion.png`, `motion_samples.png`; `overview.png`, `mnist_vs_fmnist.png` and `overview_samples.png` summarize them.
 - Not in the repository (too large): the per-run caches `results/runs/`, `results/extensions/runs/` and
   `results/curl/runs/`
   and `results/motion/runs/` (each run's config, metrics, history, trajectories and, for the extensions and C7, weights), and the MNIST

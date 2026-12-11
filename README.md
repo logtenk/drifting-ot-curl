@@ -1,5 +1,81 @@
 # Drifting Models: a transport penalty and a curl check
 
+[Drifting Models](https://arxiv.org/abs/2602.04770) (Deng et al., 2026) train a one-step generator f: noise
+ε → data. At each step a drift field V moves the generated samples toward the data, and f is regressed onto
+the moved samples. We test two proposed changes, a transport-cost penalty and curl damping, on 2D toy sets and
+on the 16-d autoencoder latents of MNIST and Fashion-MNIST.
+
+**Part 1** summarizes the findings. **Part 2** has the definitions, all the numbers, the caveats and the code.
+To run the demos, see [Quick start](#quick-start).
+
+## Part 1: what we found
+
+### 1. Without a penalty, the noise-to-data map is arbitrary
+
+The drift only matches distributions, so nothing fixes which ε goes to which data point, and each seed learns a
+different map. Below, each output keeps the color of its noise point: the two λ = 0 seeds (columns 2 and 3)
+disagree.
+
+![Each output keeps its noise point's color. With λ = 0 two seeds learn different maps; with λ = 0.01 both match the exact OT assignment.](demos/figures/02_transport_penalty.png)
+
+### 2. The transport penalty selects the optimal-transport map
+
+Adding λ‖f(ε) − ε‖² with λ = 0.01 makes every seed learn nearly the same map, close to the exact OT assignment
+(columns 4 to 6), with little or no loss in fit. On MNIST latents, two seeds then decode the same noise to the
+same digit 56% of the time (top row, right), against 10% (chance) without it (left).
+
+![The same noise decoded by different seeds: unrelated digits at λ = 0, mostly the same digits at λ = 0.01](results/extensions/mnist_samples.png)
+
+### 3. The drift field has curl, but samples don't orbit
+
+The double-softmax drift is not a gradient field, and its curl is strong around every mode (left). Yet late in
+training the samples jitter rather than circulate (right), so curl damping had nothing to fix.
+
+![The curl of the drift under three normalizations, and late-training sample paths that jitter instead of circulating](demos/figures/03_curl_no_orbits.png)
+
+### 4. The curl does rotate the map of a model that can't fit chiral data
+
+An affine generator on a pinwheel never fits, so V never vanishes, and its curl turns the whole map at a steady
+rate, forever. Each snapshot fits as well as ever, but the EMA of the weights (decay 0.9999) averages rotated
+maps and shrinks to 38% of the spread (top right). A curl-free field does not turn (bottom).
+
+![Top: under the double-softmax field the map keeps turning and the weight EMA shrinks. Bottom: under a curl-free field neither happens.](demos/figures/04_curl_stirs.gif)
+
+### 5. Keeping λ on stops the rotation
+
+λ = 0.01 locks the map and saves the EMA, and so do a curl-free field and a matched EMA-pull term. λ has to
+stay on while the EMA accumulates: switched off halfway, the rotation returns.
+
+### 6. On image latents, MNIST's map only wanders; Fashion-MNIST's also rotates
+
+In 16-d the curl's net push largely cancels, but on both data sets the map still diffuses until fixed noise
+decodes to unrelated images (left column). What differs is the rotation (middle), and with it what saves a
+long weight average (right):
+- **MNIST: wandering only.** No plane spins, so a curl-free field doesn't help (a 50,000-step weight average
+  loses 26% in FD, against 20% with curl), while λ = 0.01 fixes it (−13%).
+- **Fashion-MNIST: wandering plus rotation.** The curl spins one output plane and the loss grows to 81%; a
+  curl-free field removes the rotation's share (+20%), and λ = 0.01 fixes it (+2%).
+
+![MNIST vs Fashion-MNIST at width 512. Left: the map decorrelates on both, except with λ = 0.01. Middle: a consistent rotation only on Fashion-MNIST with curl. Right: FD change of a 50,000-step weight average: on MNIST λ fixes it and curl-free does not; on Fashion-MNIST λ fixes it and curl-free partly.](results/motion/mnist_vs_fmnist.png)
+
+### 7. The usual weight EMA survives, unless the map moves too fast
+
+Over the usual window (decay 0.9999) the weight EMA of an MLP is a new, sharp map rather than a blur (left),
+while an EMA of the outputs blurs. At width 2048 the map moves fast enough that the weight EMA's FD is 86% worse
+than the checkpoints it averages (middle); a curl-free field cuts that to 18%, and λ = 0.01 to 6% (right).
+
+![The same 8 noise vectors through the model, its weight EMA and its output EMA: MNIST at width 512, Fashion-MNIST at width 2048, and the same with λ = 0.01](results/motion/overview_samples.png)
+
+### In short
+
+- For a well-defined, seed-independent map, add the transport penalty (λ ≈ 0.01).
+- If you keep a long weight EMA, check whether the map wanders or spins within its window. λ fixes both; a
+  curl-free field fixes only the spin.
+
+## Part 2: details
+
+### Setup
+
 Drifting Models ([Deng et al., 2026](https://arxiv.org/abs/2602.04770)) train a one-step generator
 f: noise → data. At each step a *drift field* V pulls the generated samples toward the data and pushes
 them apart from each other. The generator is then regressed onto `stopgrad(f(ε) + V)`.
@@ -16,9 +92,7 @@ Fashion-MNIST autoencoders.
   round, finds what that hurts, and tests what prevents it. Then it checks what survives on 16-d image
   latents.
 
-![Demo 2: two seeds learn unrelated maps without the penalty, and the same near-OT map with it](demos/figures/02_transport_penalty.png)
-
-## Findings
+### Findings
 
 **A works. With λ = 0.01 the generator learns (nearly) the OT map, and different seeds learn the same map.**
 
@@ -83,7 +157,7 @@ hurts weight averaging, not the fit.**
 
 - **One prediction failed.** The swiss roll's leftover map asymmetry at λ = 0.01 is not caused by the curl: a
   curl-free field leaves the same asymmetry.
-- **Demo 4** below animates the toy.
+- **Demo 4** animates the toy (Part 1, finding 4).
 
 ![Experiment C: the affine toy's map turns, the transport penalty locks it, the weight average shrinks as predicted, a rigid template turns, and the MLP shows no handedness-set tilt](results/curl/curl_toys.png)
 
@@ -104,7 +178,7 @@ width 16 to 2048, trained for 100,000 steps (3 seeds).
   width, by 0.05–0.16 rad per 1,000 steps. On MNIST only the affine generator spins. Neither the curl-free
   field nor λ = 0.01 spins on either data set.
 - **Why the usual EMA mostly survives.** For a network, averaging weights is not averaging outputs. The
-  weight average of two checkpoints is a new, sharp map, not a blend of the two (pictures below). That holds
+  weight average of two checkpoints is a new, sharp map, not a blend of the two (Part 1, finding 7). That holds
   while the checkpoints stay close in weight space: 20,000–30,000 steps at width 512 (less where the map
   spins), under 10,000 at width 2048.
 - **What breaks it: two sources, which add (d–f).**
@@ -117,14 +191,12 @@ width 16 to 2048, trained for 100,000 steps (3 seeds).
 
 | FD of the weight average vs what it averages | spin | EMA, decay 0.9999: with curl / curl-free / λ = 0.01 | 50,000-step average: with curl / curl-free / λ = 0.01 |
 |---|---|---|---|
-| MNIST, width 512 | no | −22% / −17% / −16% | +20% / +27% / −13% |
+| MNIST, width 512 | no | −22% / −17% / −16% | +20% / +26% / −13% |
 | Fashion-MNIST, width 512 | yes | +3% / +7% / −4% | +81% / +20% / +2% |
 | Fashion-MNIST, width 2048 | yes, 2× faster | +86% / +18% / +6% | +465% / +59% / +21% |
 
-![The same 8 noise vectors decoded at the end of training: the model, its weight EMA and its output EMA, for MNIST at width 512, Fashion-MNIST at width 2048, and Fashion-MNIST at width 2048 with λ = 0.01](results/motion/overview_samples.png)
-
-The same 8 noise vectors at the end of training (seed 0): the model, the EMA of its weights (decay 0.9999),
-and the EMA of its outputs.
+The sample strip in Part 1 (finding 7) shows the same 8 noise vectors at the end of training (seed 0):
+the model, the EMA of its weights (decay 0.9999), and the EMA of its outputs.
 - **MNIST, width 512.** The weight EMA draws different digits from the model's, since the map has moved within
   the EMA's window, but they are sharp. Averaging the outputs instead blurs them.
 - **Fashion-MNIST, width 2048.** The map moved too far within the window. Some of the weight EMA's items are
@@ -145,7 +217,7 @@ predicted.
 All comparisons are paired over 5 seeds (3 for the extensions and C6–C7), with 95% intervals. Metrics and decision
 rules were fixed before the intervention runs. [`docs/RESULTS.md`](docs/RESULTS.md) has every table and caveat.
 
-## Quick start
+### Quick start
 
 ```bash
 pip install -r requirements.txt            # torch, numpy, scipy, matplotlib; CPU is enough
@@ -160,9 +232,9 @@ Times are for an 8-vCPU cloud machine. Each demo prints its numbers and writes a
 demos use [`drifting.py`](drifting.py): the datasets, the drift field, a trainer and the metrics, in about
 300 lines. For the same settings and seed it trains bit-for-bit the same model as the full experiment code.
 
-## Demos
+### Demos
 
-### 1. A drifting model fits each toy set
+#### 1. A drifting model fits each toy set
 
 [`demos/01_drifting_basics.py`](demos/01_drifting_basics.py) trains the baseline on the three toy sets.
 The baseline is a 4-layer MLP trained for 2,000 iterations at batch 256, with the double-softmax drift
@@ -170,11 +242,11 @@ summed over τ ∈ {0.05, 0.1, 0.2}. The drift's size E‖V‖² falls as the sa
 
 ![Demo 1](demos/figures/01_drifting_basics.png)
 
-### 2. The transport penalty selects the OT map
+#### 2. The transport penalty selects the OT map
 
 [`demos/02_transport_penalty.py`](demos/02_transport_penalty.py) trains λ = 0 and λ = 0.01, two seeds
 each. Every noise point is colored by its angle, and each output gets the color of the noise point it came
-from (figure at the top).
+from (figure: Part 1, findings 1 and 2).
 - **λ = 0.** Each seed scrambles the colors differently.
 - **λ = 0.01.** Both seeds reproduce the coloring of the exact OT assignment, computed by solving the
   assignment problem between 2,000 noise points and 2,000 data points.
@@ -188,14 +260,14 @@ What it printed (one run per cell, so W2 readings vary by about ±0.1; the 5-see
 | W2 to the data (floor: 0.18 ring, 0.15 swiss roll) | 0.30, 0.39 | 0.19, 0.26 | 0.29, 0.18 | 0.19, 0.20 |
 | disagreement between the two seeds | 0.97 | 0.05 | 0.60 | 0.02 |
 
-### 3. The drift field has curl, but samples do not orbit
+#### 3. The drift field has curl, but samples do not orbit
 
 [`demos/03_curl_no_orbits.py`](demos/03_curl_no_orbits.py) freezes the batch at iteration 1,500 on the
 ring. It maps the curl of the field one more sample would feel, under three normalizations of the same
 state; derivatives are exact (autograd). It then tests the late paths of 20 fixed noise inputs for
 circulation, against a null that replays each probe's own steps in random order.
 
-![Demo 3](demos/figures/03_curl_no_orbits.png)
+The figure is in Part 1, finding 3.
 
 What it printed:
 - **Curl.** RMS curl / RMS divergence at the generated samples is 0.50 under the double softmax, 0.15 under
@@ -205,7 +277,7 @@ What it printed:
   significant at p < 0.05. The probes jitter in place, sometimes hopping to a neighboring mode, but they do
   not loop.
 
-### 4. In a model that can't fit, the curl stirs the map and shrinks a weight average
+#### 4. In a model that can't fit, the curl stirs the map and shrinks a weight average
 
 [`demos/04_curl_stirs.py`](demos/04_curl_stirs.py) trains Experiment C's toy.
 - **The toy.** An affine generator, x = Aε + b, learns a pinwheel of five curved arms. The best it can do is a
@@ -214,7 +286,7 @@ What it printed:
   noise highlighted, beside its weight average (EMA, decay 0.9999). The top row uses the method's field, the
   bottom row the curl-free one.
 
-![Demo 4: with the method's field the model's map keeps turning and its weight average shrinks; with the curl-free field neither happens](demos/figures/04_curl_stirs.gif)
+The animation is in Part 1, finding 4.
 
 What it printed:
 - **The method's field.** The map turns at −0.242 rad per 1,000 steps (835° over 60,000 steps), while the blob
@@ -225,7 +297,7 @@ For why this needs a model that can't fit, and the fixes that work, see Experime
 [`docs/RESULTS.md`](docs/RESULTS.md) and the interactive explainer in
 [`results/curl/explainer/`](results/curl/explainer/).
 
-## The method, and the two changes
+### The method, and the two changes
 
 For a generated batch x (which also serves as the negatives) and a data batch y⁺,
 
@@ -241,7 +313,7 @@ These are `compute_V` and `train` in [`drifting.py`](drifting.py). `train` also 
 B. The other B variants (the EMA terms, the normalization references and the EMA-weights control) are in
 the experiment code.
 
-## The full study
+### The full study
 
 [`experiments/`](experiments/) holds the code that produced every number in
 [`docs/RESULTS.md`](docs/RESULTS.md), about 980 training runs in all.
@@ -263,17 +335,16 @@ the experiment code.
   - [`curl/curl_toys.png`](results/curl/curl_toys.png) and [`curl/ema_mitigation.png`](results/curl/ema_mitigation.png):
     Experiment C and its fixes. Their tables are [`curl/summary.md`](results/curl/summary.md) and
     [`curl/ema_mitigation.md`](results/curl/ema_mitigation.md).
-  - [`curl/latent.png`](results/curl/latent.png): C6. [`motion/overview.png`](results/motion/overview.png) and
-    [`motion/overview_samples.png`](results/motion/overview_samples.png): C7 at a glance (shown above).
+  - [`curl/latent.png`](results/curl/latent.png): C6. [`motion/overview.png`](results/motion/overview.png),
+    [`motion/overview_samples.png`](results/motion/overview_samples.png) and
+    [`motion/mnist_vs_fmnist.png`](results/motion/mnist_vs_fmnist.png): C7 at a glance.
     [`motion/motion.png`](results/motion/motion.png) and [`motion/motion_samples.png`](results/motion/motion_samples.png)
     have every generator; the tables are in [`motion/summary.md`](results/motion/summary.md).
   - [`curl/explainer/`](results/curl/explainer/): an interactive page. It shows the drift field with its curl, a
     loop you can resize to read the net push, the toy training (the model beside its weight average), and the
     fixes. Serve it with `python -m http.server -d results/curl/explainer`, then open http://localhost:8000.
 
-![MNIST: the same 36 noise vectors in every panel. Two baseline seeds give unrelated digits; with λ = 0.01 the two seeds give nearly the same digits.](results/extensions/mnist_samples.png)
-
-## Layout
+### Layout
 
 ```
 drifting.py              core: data, drift field, curl, trainer, metrics
