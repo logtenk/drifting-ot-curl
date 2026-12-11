@@ -31,7 +31,7 @@ Run from the repository root, after `experiments/extensions.py mnist-prep` for b
     python experiments/map_motion.py torque                              # C1's push in 16-d
     python experiments/map_motion.py pullback --points 10                # feature-space check (see cmd_pullback)
     python experiments/map_motion.py report                              # tables and figures, results/motion/
-    python experiments/map_motion.py overview                            # overview.png, overview_samples.png
+    python experiments/map_motion.py overview                            # overview, mnist_vs_fmnist, overview_samples
     python experiments/map_motion.py run --task mnist --smoke            # tiny versions into results/motion_smoke/
 """
 from __future__ import annotations
@@ -1048,8 +1048,9 @@ def cmd_pullback(a):
 
 # ----------------------------------------------------------------- overview figure (for a README)
 def cmd_overview(a):
-    """Two figures from the finished runs: overview.png (what moves, and what long weight averages cost) and
-    overview_samples.png (the same noise through the model, its weight average and its output average)."""
+    """Three figures from the finished runs: overview.png (what moves, and what long weight averages cost),
+    mnist_vs_fmnist.png (width 512: wander, rotate, cost per data set) and overview_samples.png (the same noise
+    through the model, its weight average and its output average)."""
     from matplotlib.lines import Line2D
     from matplotlib.ticker import FixedLocator, NullLocator
     plt = de._plt()
@@ -1147,8 +1148,59 @@ def cmd_overview(a):
     fig.savefig(out / "overview.png", dpi=150)
     plt.close(fig)
 
+    # MNIST vs Fashion-MNIST at width 512, one row each: wander, rotate, cost of a 50,000-step weight average
+    short = {"double": "with curl", "none-m": "curl-free", "double-lam": "λ = 0.01"}
+    fig, axes = plt.subplots(2, 3, figsize=(13.5, 7.8), gridspec_kw=dict(width_ratios=[1.3, 1, 1]))
+    titles = {"mnist": ("MNIST: the map wanders", "MNIST: but does not rotate",
+                        "MNIST: λ fixes it, curl-free does not"),
+              "fmnist": ("Fashion-MNIST: the map wanders", "Fashion-MNIST: and rotates",
+                         "Fashion-MNIST: λ fixes it, curl-free partly")}
+    for row, t in enumerate(("mnist", "fmnist")):
+        ax = axes[row, 0]
+        for f in FIELDS:
+            rs = R[t][("mlp512", f)]
+            ks = sorted(int(k) for k in rs[0]["final"]["msd"])
+            ys = np.array([[r["final"]["msd"][str(k)] for k in ks] for r in rs]).mean(0)
+            ax.plot(ks, ys, "o-", color=colors[f], lw=2, ms=4.5, mec="white", mew=0.8, zorder=3)
+        ax.axhline(1, color=de.GRAY, lw=0.8)
+        ax.text(12, 1.1, "1 = unrelated maps", fontsize=7.5, color=de.INK2, va="bottom")
+        ax.set(xscale="log", yscale="log", ylim=(0.0025, 2.4), title=titles[t][0],
+               xlabel="lag (iterations)", ylabel="decorrelation r of the map (0 = same map)")
+        ax = axes[row, 1]
+        for fi, f in enumerate(FIELDS):
+            vals = [r["final"]["skew"]["1000"]["consistency"] for r in R[t][("mlp512", f)]]
+            ax.scatter([fi] * len(vals), vals, s=40, color=colors[f], edgecolor="white", linewidth=0.8, zorder=3)
+            ax.hlines(np.mean(vals), fi - 0.2, fi + 0.2, color=colors[f], lw=2.5, zorder=2)
+        ax.axhline(0.5, color=de.GRAY, lw=1, ls=(0, (4, 3)))
+        ax.text(2.45, 0.53, "spin threshold", fontsize=7.5, color=de.INK2, ha="right", va="bottom")
+        ax.axhline(0, color=de.GRAY, lw=0.8)
+        ax.set_xticks(range(3), [short[f] for f in FIELDS])
+        ax.set(xlim=(-0.55, 2.55), ylim=(-0.45, 1.0), title=titles[t][1],
+               ylabel="consistency of the rotation (dot = seed)")
+        ax = axes[row, 2]
+        for fi, f in enumerate(FIELDS):
+            rel = np.array([100 * (r["windows"]["50000"]["weight_avg"]["fd"] / r["windows"]["50000"]["ckpts"]["fd"] - 1)
+                            for r in longavg(t, "mlp512", f)])
+            ax.bar(fi, rel.mean(), width=0.62, color=colors[f], zorder=2)
+            ax.scatter([fi] * len(rel), rel, s=16, color=de.INK, edgecolor="white", linewidth=0.6, zorder=3)
+            ax.text(fi, max(rel.max(), 0) + 4, f"{rel.mean():+.0f}%".replace("-", "−"), ha="center", va="bottom", color=de.INK,
+                    fontsize=9.5, fontweight="bold")
+        ax.axhline(0, color=de.GRAY, lw=0.8)
+        ax.set_xticks(range(3), [short[f] for f in FIELDS])
+        ax.set(ylim=(-35, 140), title=titles[t][2],
+               ylabel="FD change of a 50,000-step weight average (%)")
+    for a_ in axes.flat:
+        de._grid(a_)
+    fig.legend(handles=[Line2D([], [], color=colors[f], lw=2, marker="o", ms=5, mec="white", label=legend_name[f])
+                        for f in FIELDS], loc="upper center", ncol=3, frameon=False, fontsize=9,
+               bbox_to_anchor=(0.5, 1.0))
+    fig.text(0.008, 0.975, "MLP of width 512, 3 seeds", fontsize=8.5, color=de.INK2)
+    fig.tight_layout(rect=(0, 0, 1, 0.955), h_pad=2.5)
+    fig.savefig(out / "mnist_vs_fmnist.png", dpi=150)
+    plt.close(fig)
+
     # the same 8 noise vectors: model, weight average, output average (seed 0)
-    blocks = (("mnist", "mlp512", "double", "MNIST, width 512"),
+    blocks =(("mnist", "mlp512", "double", "MNIST, width 512"),
               ("fmnist", "mlp2048", "double", "Fashion-MNIST, width 2048"),
               ("fmnist", "mlp2048", "double-lam", "Fashion-MNIST, width 2048, λ = 0.01"))
     fig, axes = plt.subplots(1, len(blocks), figsize=(13.5, 2.0))
@@ -1166,7 +1218,7 @@ def cmd_overview(a):
     fig.tight_layout(w_pad=1.5, pad=0.4)
     fig.savefig(out / "overview_samples.png", dpi=150, bbox_inches="tight", pad_inches=0.08)
     plt.close(fig)
-    print(f"wrote {out / 'overview.png'}, {out / 'overview_samples.png'}")
+    print(f"wrote {out / 'overview.png'}, {out / 'mnist_vs_fmnist.png'}, {out / 'overview_samples.png'}")
 
 
 def main():
@@ -1203,7 +1255,7 @@ def main():
     s = sub.add_parser("pullback")
     s.add_argument("--points", type=int, default=20)
     s.set_defaults(func=cmd_pullback)
-    s = sub.add_parser("overview", help="README figures from the finished runs: overview.png, overview_samples.png")
+    s = sub.add_parser("overview", help="README figures from the finished runs: overview, mnist_vs_fmnist, overview_samples")
     s.set_defaults(func=cmd_overview)
     a = ap.parse_args()
     a.func(a)

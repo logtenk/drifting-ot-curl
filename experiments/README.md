@@ -97,7 +97,7 @@ python experiments/map_motion.py fieldgeom               # where the curl lives 
 python experiments/map_motion.py torque                  # C1's push on a free plane, in 16-d (torque.md)
 python experiments/map_motion.py pullback --points 10    # the feature-space identity (pullback.json)
 python experiments/map_motion.py report                  # results/motion/summary.md, motion.png, motion_samples.png
-python experiments/map_motion.py overview                # the README's figures: overview.png, overview_samples.png
+python experiments/map_motion.py overview                # the README's figures (overview, mnist_vs_fmnist, overview_samples)
 ```
 
 `--smoke` on `run`, `connect` and `longavg` runs tiny versions into `results/motion_smoke/`.

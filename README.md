@@ -46,24 +46,31 @@ maps and shrinks to 38% of the spread (top right). A curl-free field does not tu
 λ = 0.01 locks the map and saves the EMA, and so do a curl-free field and a matched EMA-pull term. λ has to
 stay on while the EMA accumulates: switched off halfway, the rotation returns.
 
-### 6. On 16-d image latents the curl is diluted, but the map still wanders
+### 6. On image latents, MNIST's map only wanders; Fashion-MNIST's also rotates
 
-In 16-d the curl at each point turns a randomly oriented plane, so the net rotation largely cancels. The map
-still diffuses, with or without curl, until fixed noise decodes to unrelated images within about 30,000 steps;
-on Fashion-MNIST a weak curl-driven spin also survives.
+In 16-d the curl's net push largely cancels, but on both data sets the map still diffuses until fixed noise
+decodes to unrelated images (left column). What differs is the rotation (middle), and with it what saves a
+long weight average (right):
+- **MNIST: wandering only.** No plane spins, so a curl-free field doesn't help (a 50,000-step weight average
+  loses 26% in FD, against 20% with curl), while λ = 0.01 fixes it (−13%).
+- **Fashion-MNIST: wandering plus rotation.** The curl spins one output plane and the loss grows to 81%; a
+  curl-free field removes the rotation's share (+20%), and λ = 0.01 fixes it (+2%).
 
-### 7. The weight EMA survives that, unless the map moves too fast
+![MNIST vs Fashion-MNIST at width 512. Left: the map decorrelates on both, except with λ = 0.01. Middle: a consistent rotation only on Fashion-MNIST with curl. Right: FD change of a 50,000-step weight average: on MNIST λ fixes it and curl-free does not; on Fashion-MNIST λ fixes it and curl-free partly.](results/motion/mnist_vs_fmnist.png)
 
-For an MLP the weight EMA is a new, sharp map rather than a blur (left: different digits, still crisp), while
-an EMA of the outputs blurs. When the map moves fast, here at width 2048, the weight EMA's FD is 86% worse than
-the checkpoints it averages (middle); a curl-free field cuts that to 18%, and λ = 0.01 to 6% (right).
+### 7. The usual weight EMA survives, unless the map moves too fast
+
+Over the usual window (decay 0.9999) the weight EMA of an MLP is a new, sharp map rather than a blur (left),
+while an EMA of the outputs blurs. At width 2048 the map moves fast enough that the weight EMA's FD is 86% worse
+than the checkpoints it averages (middle); a curl-free field cuts that to 18%, and λ = 0.01 to 6% (right).
 
 ![The same 8 noise vectors through the model, its weight EMA and its output EMA: MNIST at width 512, Fashion-MNIST at width 2048, and the same with λ = 0.01](results/motion/overview_samples.png)
 
 ### In short
 
 - For a well-defined, seed-independent map, add the transport penalty (λ ≈ 0.01).
-- If you keep a long weight EMA, check that the map isn't drifting or spinning within its window, or keep λ on.
+- If you keep a long weight EMA, check whether the map wanders or spins within its window. λ fixes both; a
+  curl-free field fixes only the spin.
 
 ## Part 2: details
 
@@ -184,7 +191,7 @@ width 16 to 2048, trained for 100,000 steps (3 seeds).
 
 | FD of the weight average vs what it averages | spin | EMA, decay 0.9999: with curl / curl-free / λ = 0.01 | 50,000-step average: with curl / curl-free / λ = 0.01 |
 |---|---|---|---|
-| MNIST, width 512 | no | −22% / −17% / −16% | +20% / +27% / −13% |
+| MNIST, width 512 | no | −22% / −17% / −16% | +20% / +26% / −13% |
 | Fashion-MNIST, width 512 | yes | +3% / +7% / −4% | +81% / +20% / +2% |
 | Fashion-MNIST, width 2048 | yes, 2× faster | +86% / +18% / +6% | +465% / +59% / +21% |
 
@@ -328,8 +335,9 @@ the experiment code.
   - [`curl/curl_toys.png`](results/curl/curl_toys.png) and [`curl/ema_mitigation.png`](results/curl/ema_mitigation.png):
     Experiment C and its fixes. Their tables are [`curl/summary.md`](results/curl/summary.md) and
     [`curl/ema_mitigation.md`](results/curl/ema_mitigation.md).
-  - [`curl/latent.png`](results/curl/latent.png): C6. [`motion/overview.png`](results/motion/overview.png) and
-    [`motion/overview_samples.png`](results/motion/overview_samples.png): C7 at a glance.
+  - [`curl/latent.png`](results/curl/latent.png): C6. [`motion/overview.png`](results/motion/overview.png),
+    [`motion/overview_samples.png`](results/motion/overview_samples.png) and
+    [`motion/mnist_vs_fmnist.png`](results/motion/mnist_vs_fmnist.png): C7 at a glance.
     [`motion/motion.png`](results/motion/motion.png) and [`motion/motion_samples.png`](results/motion/motion_samples.png)
     have every generator; the tables are in [`motion/summary.md`](results/motion/summary.md).
   - [`curl/explainer/`](results/curl/explainer/): an interactive page. It shows the drift field with its curl, a
