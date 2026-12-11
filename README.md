@@ -83,25 +83,66 @@ hurts weight averaging, not the fit.**
 
 - **One prediction failed.** The swiss roll's leftover map asymmetry at λ = 0.01 is not caused by the curl: a
   curl-free field leaves the same asymmetry.
-- **In 16 dimensions (C6, C7: MNIST and Fashion-MNIST latents) it is diluted, not gone.**
-  - At each point the curl turns one plane, and in 16-d those planes point every which way. The net push on
-    any free plane is 0–0.5%, against 2.1% in the 2D toy.
-  - The map still never settles. With or without curl it wanders, until a fixed noise input lands somewhere
-    unrelated, within about 30,000 steps. On Fashion-MNIST the curl also leaves a spin in one output plane, at
-    every width.
-  - Averaging a nonlinear network's weights gives a sharp new map, not a blur, while the maps stay close. So
-    the decay-0.9999 EMA is safe up to width 512 (on MNIST its FD is 22% better than what it averages). At
-    width 2048, where the map moves faster, it is 86% worse. Averages over 50,000 steps lose 20–81% at
-    width 512.
-  - The harm has two sources, which add: the wandering and, where it survives, the spin. On Fashion-MNIST,
-    removing the curl cuts the long averages' loss 4–8×.
-  - λ = 0.01, kept on, stops both. It keeps even the 50,000-step average harmless up to width 512.
-  - Caveat: the learning rate was the same at every width, so "wider" here also means "bigger steps".
 - **Demo 4** below animates the toy.
 
 ![Experiment C: the affine toy's map turns, the transport penalty locks it, the weight average shrinks as predicted, a rigid template turns, and the MLP shows no handedness-set tilt](results/curl/curl_toys.png)
 
-All comparisons are paired over 5 seeds (3 for the extensions), with 95% intervals. Metrics and decision
+**C on image latents (C6, C7): the curl is diluted, but a long weight average can still break.** The same
+questions on the 16-d MNIST and Fashion-MNIST autoencoder latents, with an affine generator and MLPs of
+width 16 to 2048, trained for 100,000 steps (3 seeds).
+
+![C7 overview. a, b: how far the width-512 map moves against lag, with the curl, without it, and with λ = 0.01. c: whether a plane spins, per generator, on MNIST and Fashion-MNIST. d-f: FD of long weight averages against the checkpoints they average.](results/motion/overview.png)
+
+- **The curl's push is diluted.** At each point the curl turns one plane, and in 16-d those planes point in
+  random directions, so their pushes largely cancel. The net push toward rotating the noise is about 0.1%
+  (MNIST) and 0.5% (Fashion-MNIST), against 2.1% for the 2D pinwheel.
+- **The map wanders anyway (a, b).** Rotating the noise leaves the generated distribution unchanged, so
+  nothing fixes which noise point becomes which image. Minibatch noise moves the map along that freedom until
+  a fixed noise input lands somewhere unrelated, within about 30,000 steps. The curl-free field wanders just
+  as much. λ = 0.01 holds it at a low plateau.
+- **A spin survives only on Fashion-MNIST (c).** There the curl turns one output plane steadily at every
+  width, by 0.05–0.16 rad per 1,000 steps. On MNIST only the affine generator spins. Neither the curl-free
+  field nor λ = 0.01 spins on either data set.
+- **Why the usual EMA mostly survives.** For a network, averaging weights is not averaging outputs. The
+  weight average of two checkpoints is a new, sharp map, not a blend of the two (pictures below). That holds
+  while the checkpoints stay close in weight space: 20,000–30,000 steps at width 512 (less where the map
+  spins), under 10,000 at width 2048.
+- **What breaks it: two sources, which add (d–f).**
+  - *Wandering.* On MNIST (d) nothing spins, and removing the curl doesn't help. The decay-0.9999 EMA is
+    even 22% better than the checkpoints it averages; only the 50,000-step average loses (+20%).
+  - *Spin.* On Fashion-MNIST (e, f), removing the curl cuts the long averages' loss 4–8×.
+  - At width 2048 (f) the map moves faster, and even the decay-0.9999 EMA loses 86%.
+- **λ = 0.01, kept on, pins the map and suppresses both.** Up to width 512 even the 50,000-step average loses
+  at most 2%. At width 2048 it cuts the EMA's loss from 86% to 6%.
+
+| FD of the weight average vs what it averages | spin | EMA, decay 0.9999: with curl / curl-free / λ = 0.01 | 50,000-step average: with curl / curl-free / λ = 0.01 |
+|---|---|---|---|
+| MNIST, width 512 | no | −22% / −17% / −16% | +20% / +27% / −13% |
+| Fashion-MNIST, width 512 | yes | +3% / +7% / −4% | +81% / +20% / +2% |
+| Fashion-MNIST, width 2048 | yes, 2× faster | +86% / +18% / +6% | +465% / +59% / +21% |
+
+![The same 8 noise vectors decoded at the end of training: the model, its weight EMA and its output EMA, for MNIST at width 512, Fashion-MNIST at width 2048, and Fashion-MNIST at width 2048 with λ = 0.01](results/motion/overview_samples.png)
+
+The same 8 noise vectors at the end of training (seed 0): the model, the EMA of its weights (decay 0.9999),
+and the EMA of its outputs.
+- **MNIST, width 512.** The weight EMA draws different digits from the model's, since the map has moved within
+  the EMA's window, but they are sharp. Averaging the outputs instead blurs them.
+- **Fashion-MNIST, width 2048.** The map moved too far within the window. Some of the weight EMA's items are
+  smeared, and the output EMA is a gray blur.
+- **With λ = 0.01** the map moves little within the window, so averaging the outputs no longer blurs: the
+  weight and output EMAs are sharp and show nearly the same items.
+
+**What to check in a real model.** Three cheap checks, from saved checkpoints and the outputs of fixed noise:
+how far the map decorrelates over the averaging window; whether the antisymmetric part of the outputs' lag
+covariance is consistent across the two halves of the window (a spin); and the FD of the weight midpoint of
+two checkpoints one window apart. If any fires, keep a small transport penalty on through the averaging window.
+
+**Caveats.** 16-d latents and 3 seeds. The learning rate was the same at every width, so "wider" here also
+means "bigger steps". The curl-free field doesn't train at widths 16 and 64, so the curl comparison rests on
+the affine generator and widths 512 and 2048. The split into wandering and spin was read off the results, not
+predicted.
+
+All comparisons are paired over 5 seeds (3 for the extensions and C6–C7), with 95% intervals. Metrics and decision
 rules were fixed before the intervention runs. [`docs/RESULTS.md`](docs/RESULTS.md) has every table and caveat.
 
 ## Quick start
@@ -222,9 +263,10 @@ the experiment code.
   - [`curl/curl_toys.png`](results/curl/curl_toys.png) and [`curl/ema_mitigation.png`](results/curl/ema_mitigation.png):
     Experiment C and its fixes. Their tables are [`curl/summary.md`](results/curl/summary.md) and
     [`curl/ema_mitigation.md`](results/curl/ema_mitigation.md).
-  - [`curl/latent.png`](results/curl/latent.png) and [`motion/motion.png`](results/motion/motion.png): C6 and
-    C7 on the 16-d latents (map motion, spin, and long weight averages). C7's tables are in
-    [`motion/summary.md`](results/motion/summary.md).
+  - [`curl/latent.png`](results/curl/latent.png): C6. [`motion/overview.png`](results/motion/overview.png) and
+    [`motion/overview_samples.png`](results/motion/overview_samples.png): C7 at a glance (shown above).
+    [`motion/motion.png`](results/motion/motion.png) and [`motion/motion_samples.png`](results/motion/motion_samples.png)
+    have every generator; the tables are in [`motion/summary.md`](results/motion/summary.md).
   - [`curl/explainer/`](results/curl/explainer/): an interactive page. It shows the drift field with its curl, a
     loop you can resize to read the net push, the toy training (the model beside its weight average), and the
     fixes. Serve it with `python -m http.server -d results/curl/explainer`, then open http://localhost:8000.
