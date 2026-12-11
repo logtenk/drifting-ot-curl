@@ -32,6 +32,7 @@ from scipy.optimize import linear_sum_assignment
 from scipy.stats import t as student_t
 
 DATASETS = ("bimodal", "ring", "swissroll")
+CHIRAL_SETS = ("pinwheel", "pinwheel-mirror", "swissroll-mirror")   # Experiment C (PLAN.md amendment 9)
 TAUS = (0.05, 0.1, 0.2)                 # multi-temperature baseline (see PLAN.md)
 EVAL_SEED, PROBE_SEED = 10_000, 20_000  # fixed evaluation sets, shared by every run
 N_PROBES, N_ARROWS, N_SUPPORT = 20, 100, 1000
@@ -43,6 +44,13 @@ RUNS = Path("results/runs")
 # ----------------------------------------------------------------- data
 def sample_data(name: str, n: int, g: torch.Generator) -> torch.Tensor:
     """choice: scales put the data at radius ~2-3, comparable to the N(0, I) noise."""
+    if name.endswith("-mirror"):  # Experiment C: mirror image (y -> -y), same distances, opposite handedness
+        return sample_data(name[: -len("-mirror")], n, g) * torch.tensor([1.0, -1.0])
+    if name == "pinwheel":      # Experiment C: 5 curved arms (chiral, isotropic covariance), radius ~1.6
+        r = 1.0 + 0.3 * torch.randn(n, generator=g)
+        t = 0.05 * torch.randn(n, generator=g)
+        ang = 2 * math.pi * torch.randint(0, 5, (n,), generator=g) / 5 + 0.25 * torch.exp(r)
+        return 1.6 * torch.stack([r * ang.cos() - t * ang.sin(), r * ang.sin() + t * ang.cos()], 1)
     if name == "bimodal":       # two equal Gaussians at (+-2, 0), std 0.3
         centers = torch.tensor([[-2.0, 0.0], [2.0, 0.0]])
         return centers[torch.randint(0, 2, (n,), generator=g)] + 0.3 * torch.randn(n, 2, generator=g)
@@ -85,7 +93,13 @@ def compute_V(x, y_pos, y_neg, taus=TAUS, norm: str = "double", mask_self: bool 
            "none":   unnormalized kernel, k / N per side, a sum of radial (curl-free) fields.
     In training y_neg is x itself, so mask_self removes the self pairs. choice: with several
     temperatures the fields are summed.
+    norm = "none-m" (Experiment C): the unnormalized field rescaled, by one scalar per batch, to the
+           double-softmax field's RMS. Still curl-free, but the same size as the baseline's drift.
     """
+    if norm == "none-m":
+        Vn = compute_V(x, y_pos, y_neg, taus, "none", mask_self)
+        Vd = compute_V(x, y_pos, y_neg, taus, "double", mask_self)
+        return Vn * (Vd.pow(2).sum(-1).mean().sqrt() / Vn.pow(2).sum(-1).mean().sqrt().clamp_min(1e-30))
     n, n_pos = x.shape[0], y_pos.shape[0]
     d_neg = torch.cdist(x, y_neg)
     if mask_self:
@@ -223,8 +237,8 @@ def evaluate(f: nn.Module, ev: dict, full: bool = False) -> dict:
     with torch.no_grad():
         x = f(eps.to(dev)).cpu()
     if not torch.isfinite(x).all() or x.abs().max() > 1e4:      # diverged: report NaN, don't crash
-        keys = ["w2", "mmd2", "transport", "jac_frob2"] + (["ot_gap", "ot_gap_rel", "map_asym", "crossings"]
-                                                           if full else [])
+        keys = ["w2", "mmd2", "transport", "jac_frob2"] + (["ot_gap", "ot_gap_rel", "map_asym", "jac_skew",
+                                                            "crossings"] if full else [])
         return {k: float("nan") for k in keys}
     J = torch.func.vmap(torch.func.jacrev(f))(eps.to(dev)).detach().cpu()   # [n, 2, 2], exact since d = 2
     out = {"w2": w2(x, ev["real"]), "mmd2": mmd2(x, ev["real"]),
@@ -235,6 +249,8 @@ def evaluate(f: nn.Module, ev: dict, full: bool = False) -> dict:
         out["ot_gap"] = out["transport"] - ot_self
         out["ot_gap_rel"] = sdiv(out["ot_gap"], out["transport"])
         out["map_asym"] = float((2 * (J[:, 0, 1] - J[:, 1, 0]) ** 2).mean() / (J ** 2).sum((1, 2)).mean())
+        # Experiment C: signed tilt, E[J21 - J12] / sqrt(2 E||J||_F^2); sin(phi) for a scaled rotation by phi
+        out["jac_skew"] = float((J[:, 1, 0] - J[:, 0, 1]).mean() / (2 * (J ** 2).sum((1, 2)).mean()).sqrt())
         with torch.no_grad():
             out["crossings"] = crossings(ev["arrows"], f(ev["arrows"].to(dev)).cpu())
     return out
@@ -563,10 +579,16 @@ B_VARIANTS = [("base", {}),
 BLONG_VARIANTS = [(f"{name}-n1024", {**kw, "n": 1024, "n_pos": 1024})
                   for name, kw in B_VARIANTS if name in ("base", "heun-eta1", "ema-pull-m-b0.3")]
 
+# Experiment C, part C4 (PLAN.md amendment 9): is the leftover map tilt at lambda = 0.01 set by the data's
+# handedness, and does a curl-free field of the same size remove it? Run by curl_toys.py.
+SKEW_VARIANTS = [("skew-base", {"snaps": False}),
+                 ("skew-lam1e-02", {"lam": 1e-2, "snaps": False}),
+                 ("skew-nonem-lam1e-02", {"lam": 1e-2, "norm": "none-m", "snaps": False})]
+
 
 def cmd_sweep(a):
     variants = {"a": A_VARIANTS, "b": B_VARIANTS, "all": A_VARIANTS + B_VARIANTS[1:],
-                "blong": BLONG_VARIANTS}[a.which]
+                "blong": BLONG_VARIANTS, "skew": SKEW_VARIANTS}[a.which]
     if a.only:
         variants = [v for v in variants if v[0] in a.only]
     run_all([replace(c, device=a.device) for c in grid_of(variants, a.datasets, a.seeds, a.iters)], a.workers)
@@ -910,7 +932,7 @@ def cmd_report(a):
 
 # ----------------------------------------------------------------- CLI
 def add_common(s, seeds=(0, 1, 2, 3, 4)):
-    s.add_argument("--datasets", nargs="+", default=list(DATASETS), choices=DATASETS)
+    s.add_argument("--datasets", nargs="+", default=list(DATASETS), choices=DATASETS + CHIRAL_SETS)
     s.add_argument("--seeds", nargs="+", type=int, default=list(seeds))
     s.add_argument("--iters", type=int, default=2000)
     s.add_argument("--workers", type=int, default=8)
@@ -923,7 +945,7 @@ def main():
     add_common(s)
     s.set_defaults(func=cmd_baseline)
     s = sub.add_parser("sweep", help="run (or resume) the cached runs of Experiment A, B or both")
-    s.add_argument("which", choices=("a", "b", "all", "blong"))
+    s.add_argument("which", choices=("a", "b", "all", "blong", "skew"))
     s.add_argument("--device", default="cpu")
     s.add_argument("--only", nargs="+", help="run only these variant names")
     add_common(s)

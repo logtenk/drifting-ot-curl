@@ -2,8 +2,9 @@
 
 Proposal: [`proposal.md`](proposal.md). Metrics, controls and decision rules were fixed in [`PLAN.md`](PLAN.md)
 before the intervention runs; its "Amendments" list every later change and why. Code:
-`experiments/drifting_experiments.py` (baseline, Experiments A and B) and `experiments/extensions.py`
-(Gaussian ground truth, MNIST, Fashion-MNIST). File paths below are relative to the repository root.
+`experiments/drifting_experiments.py` (baseline, Experiments A and B), `experiments/extensions.py`
+(Gaussian ground truth, MNIST, Fashion-MNIST) and `experiments/curl_toys.py` (Experiment C). File paths
+below are relative to the repository root.
 
 ## Verdict
 
@@ -44,6 +45,26 @@ on image latents, with λ tuned per dataset.**
     standard trick, give the same or better fit.
 - **Recommendation: don't scale B.** Evaluate EMA weights, and if late-stage stability matters, use the
   transport penalty from Experiment A, which is the better stabilizer.
+
+**Experiment C (exploratory: when does the curl circulate?): only under specific conditions, and then it hurts
+the map, not the fit.**
+- **Why B saw nothing.** The non-gradient part of the drift can only move samples along directions that
+  leave the generated density unchanged. It vanishes with the drift once the generator fits.
+- **Making it circulate takes three things:** a generator that cannot fit (so the drift never vanishes), a free
+  direction, and chiral data (data that is not its own mirror image). With all three, it stirs the map forever.
+  - In the toy, the map turns at a steady rate, and the mirror-image data turns it the other way.
+  - An EMA of the weights with decay 0.9999 then shrinks the samples to 38% of their spread, as predicted from
+    the rate, and makes MMD² 8× worse.
+- **It barely hurts the fit.** Even a generator that can only turn as a whole, so that the distribution itself
+  rotates, pays at most 2% in MMD².
+- **The transport penalty stops the stirring, at a tilt.**
+- **Stopping the stirring saves the average.** A follow-up (C5) tested seven mitigations.
+  - These fix it fully: constant λ = 0.01, Experiment B's EMA-pull, and a curl-free field.
+  - These do not: λ = 1e-3, and λ switched off halfway.
+  - Heun helps partly.
+  - λ annealed over the last 20% leaks: the averaged model's MMD² ends 19% above the live model's.
+- **The one fresh prediction failed.** The swiss roll's leftover map asymmetry at λ = 0.01 is not caused by
+  the curl: a curl-free field leaves the same asymmetry.
 
 ## Setup
 
@@ -329,6 +350,188 @@ looking at. Drift pins down the distribution but not which noise point goes wher
 map keeps wandering along those free directions, on top of minibatch jitter. It does not orbit. The cure is
 to remove the freedom (the transport penalty), not to damp a rotation.
 
+## Experiment C (exploratory): when does the curl make samples circulate?
+
+- **Sources.**
+  - Plan: PLAN.md amendment 9, written after a 2-seed scratch check of C2 and C3, whose results I had seen.
+    C4 was the one fresh prediction.
+  - Code: `experiments/curl_toys.py`. Full tables: `results/curl/summary.md`. Figure: `results/curl/curl_toys.png`.
+- **Design.** 5 seeds per condition; ± is a 95% t interval over seeds.
+
+**Why Experiment B saw no orbiting.**
+- **The non-gradient part can only stir.** Split the drift V into a gradient part and a part that moves samples
+  only along the level sets of the generated density q, weighting by q. Only the gradient part changes q. The
+  rest changes which noise point goes where (it stirs the map), not the fit.
+- **Without normalization, drifting is exactly a gradient flow.**
+  - k(x, y)(y − x) = ∇ₓκ(|x − y|) with κ(r) = τ²(1 + r/τ)e^{−r/τ}, a Matérn-3/2 kernel.
+  - So the unnormalized Laplacian-kernel field is the Wasserstein gradient flow of MMD² with that kernel.
+  - The softmax normalizations add the non-gradient part, and it vanishes with V once the generator fits.
+- **So circulation needs three things:**
+  - a generator that cannot fit, so V never vanishes;
+  - a direction to push along;
+  - chiral data. Curl changes sign in a mirror image, so mirror-symmetric data cancels the push.
+
+The pinwheel (5 curved arms) and the mirror images of it and of the swiss roll were added to test this.
+
+### C1: the push at field level
+
+The push is the correlation between V and the rotation of an isotropic Gaussian q matched to each dataset, in
+%. A gradient field gives exactly 0.
+
+| data | double softmax | row softmax only | unnormalized |
+|---|---|---|---|
+| pinwheel | −2.2 ± 0.5 | +1.4 ± 0.5 | +0.1 ± 0.4 |
+| mirrored pinwheel | +2.4 ± 0.5 | −1.1 ± 0.4 | +0.0 ± 0.4 |
+| swiss roll | −0.5 ± 0.2 | +0.1 ± 0.3 | −0.0 ± 0.2 |
+| mirrored swiss roll | +0.5 ± 0.2 | −0.0 ± 0.3 | +0.1 ± 0.2 |
+| ring | +0.2 ± 0.5 | +0.2 ± 0.4 | +0.1 ± 0.4 |
+| bimodal | +0.2 ± 0.5 | −0.0 ± 0.4 | +0.2 ± 0.4 |
+
+- **The push is real, small and chiral.** Its correlation with the rotation is about 2% on the pinwheel and
+  0.5% on the swiss roll, and it flips sign with the mirror image.
+- **It is absent on the achiral sets** (ring, bimodal) and for the curl-free field.
+- The row softmax alone pushes the other way.
+
+### C2: an affine generator stirs forever, and that ruins a long EMA
+
+- **Setup.** The generator is x = Aε + b. Rotating ε leaves the generated distribution unchanged, so the
+  rotation angle φ of A is a free direction.
+- **Training.** AdamW at lr 1e-3, 6,000 iterations, and 60,000 for the EMA runs.
+
+| | rate of φ (rad per 1,000 iterations) | verdict (pre-registered rule) |
+|---|---|---|
+| pinwheel, double softmax | −0.254 ± 0.014 | rotates |
+| mirrored pinwheel, double softmax | +0.234 ± 0.015 | rotates, the other way |
+| ring, double softmax | +0.004 ± 0.010 | does not rotate |
+| swiss roll, double softmax | −0.050 ± 0.007 | non-zero, but at the 0.05 threshold: "unclear" |
+| every set, curl-free field | \|rate\| ≤ 0.003 | does not rotate |
+| pinwheel, λ = 1e-3 | −0.202 ± 0.019 | does not lock |
+| pinwheel, λ = 0.01 | −0.017 ± 0.016 | locks, at φ = −0.32 to −0.51 rad |
+
+- **The rotation never stops.** Over 60,000 iterations the rate stays at −0.241 ± 0.006, which is 2.3 full
+  turns. The distribution does not move: it is pure stirring.
+- **The push is only 2% of the field, but nothing opposes it.** The map turns by about a third of Adam's
+  maximum step per iteration, probably because Adam rescales a small but consistent gradient.
+- **The transport penalty locks it, at a tilt.** λ = 0.01 locks the rotation 18–29° away from the OT map (φ = 0),
+  the angle where the push and the penalty balance. λ = 1e-3 only slows it.
+
+**What the rotation does to EMA weights** (60,000 iterations; spread = the EMA generator's spread relative to
+the live one; prediction (1 − d)/|1 − d e^{iω}| from each run's own rate ω):
+
+| EMA decay d | 0.99 | 0.999 | 0.9999 |
+|---|---|---|---|
+| pinwheel: measured (predicted) | 1.000 (1.000) | 0.971 (0.972) | **0.381 (0.383)** |
+| ring (control): measured | 1.000 | 1.000 | 0.998 |
+
+- **The prediction holds to within 0.007.**
+- **The fit cost is large.** On the pinwheel, the decay-0.9999 EMA generator scores MMD² 0.577 against 0.072
+  for the live one, and W2 1.09 against 0.54. On the ring its fit is unchanged.
+- **A short EMA cannot see it.** The decay 0.99 used in Experiment B shows nothing.
+
+### C3: a rigid template turns forever, at almost no cost to the fit
+
+- **Setup.** The generator can only turn a fixed template as a whole (x = R_φT), so here the distribution
+  itself rotates. The template is k straight arms against the 5-arm pinwheel.
+
+| template | double softmax | curl-free field |
+|---|---|---|
+| the pinwheel itself, or 5 straight arms | locks | locks |
+| 6 straight arms | turns: −5.7 to −6.8 periods per 4,000 iterations | locks (\|travel\| ≤ 0.6) |
+| 7 straight arms | turns: −8.6 to −9.2 periods | locks (≤ 0.4) |
+| 7 arms, mirrored pinwheel | turns the other way: +8.1 to +9.6 | locks (≤ 0.5) |
+
+- **This is a phase slip.**
+  - With the double softmax, the force on the angle never crosses 0 for 6 or 7 arms (−2.8% to −0.9% for 7).
+  - For 5 arms the fit's own restoring force is about 25× larger (±69%), and the template locks.
+- **Turning costs little.**
+  - A template that keeps turning spends equal time at every angle. Its cost is the period's mean MMD² minus
+    its best: +1.4% (6 arms), +0.6% (7 arms) and +2.0% (mirrored).
+  - The curl only wins where its push beats the fit's restoring force, which is where the fit barely depends
+    on the angle.
+- **Measurement note.** The MMD² logged during training swings by about ±4%, but that swing is an artifact.
+  - The fixed evaluation samples are not exactly symmetric, so after many periods the logged MMD² follows
+    the absolute angle, not the phase. Its correlation with the scan at the same phase is about 0.
+  - The 2-seed scratch check had reported that swing as a fit oscillation. The table above uses the per-period
+    scan instead.
+
+### C4: the MLP's leftover tilt is not curl-driven (hypothesis rejected)
+
+- **Hypothesis.** At λ = 0.01 the swiss roll kept the most map asymmetry (0.30, against 0.01 and 0.05 on the
+  achiral sets). C4 tested whether the curl tilts the 2D MLP map in a direction set by the data's handedness.
+- **Measure.** jac_skew = E[J21 − J12] / √(2 E‖J‖²_F), the sine of the mean tilt. It is 0 for an OT map.
+
+| data | tilt, double softmax | tilt, curl-free field at the same RMS | map asymmetry, double / curl-free |
+|---|---|---|---|
+| swiss roll | −0.002 ± 0.045 | +0.012 ± 0.024 | 0.30 / 0.31 |
+| mirrored swiss roll | +0.017 ± 0.047 | −0.014 ± 0.031 | 0.26 / 0.27 |
+| pinwheel | −0.010 ± 0.030 | −0.002 ± 0.016 | 0.23 / 0.17 |
+| mirrored pinwheel | +0.022 ± 0.017 | +0.002 ± 0.015 | 0.23 / 0.18 |
+| ring (control) | +0.001 ± 0.022 | — | 0.05 |
+
+- **The tilt is not chiral by the pre-registered rule on either pair.**
+- **The swiss roll's asymmetry is not caused by the curl.** It reproduces Experiment A (0.30), but the curl-free
+  field leaves the same asymmetry (0.31) and a similar OT gap (0.22, against 0.17). It is a property of the swiss
+  roll's harder OT map.
+- **The pinwheel shows at most a hint.** The signs are opposite, but the tilt is about 1°.
+- **Aside, not pre-registered.** In the 120-iteration smoke test (`curl_toys.py sweep --smoke`), where the fit is still
+  poor, the pinwheel tilt was −0.26 ± 0.04 against +0.29 ± 0.14 for its mirror. That fits a push that scales with
+  the residual field and fades as the MLP fits.
+
+### C5: which mitigations save the long weight average? (PLAN.md amendment 10)
+
+- **Setup.** C2's affine toy on the pinwheel, 60,000 iterations, 5 seeds. Spread is the decay-0.9999 EMA's
+  spread relative to the live model at the end; without a mitigation it is 0.38.
+- **Outputs.** Table: `results/curl/ema_mitigation.md`. Figure: `results/curl/ema_mitigation.png`.
+- **Predictions.** They were written before the runs, and 5 of the 7 held.
+
+| mitigation | turning, 2nd half (rad per 1,000 it.) | turned in the last 10,000 it. (rad) | EMA spread | verdict (rule) | MMD², live → EMA |
+|---|---|---|---|---|---|
+| none (C2) | −0.241 ± 0.006 | −2.46 | 0.375 | | 0.072 → 0.577 |
+| λ = 0.01 | +0.000 ± 0.001 | −0.01 | 1.001 | fixes | 0.072 → 0.072 |
+| λ = 1e-3 | −0.251 ± 0.003 | −2.23 | 0.431 | does not help | 0.071 → 0.483 |
+| λ = 0.01, annealed over the last 20% | locked, then turns | −1.03 | 0.940 | fixes, but leaks | 0.068 → 0.081 |
+| λ = 0.01, first half only | −0.243 ± 0.003 | −2.44 | 0.418 | does not help | 0.068 → 0.496 |
+| Heun, η = 1 | −0.142 ± 0.005 | −1.40 | 0.582 | partly (predicted: no help) | 0.070 → 0.260 |
+| EMA-pull, matched, β = 0.1 | −0.002 ± 0.000 | −0.02 | 0.998 | fixes | 0.067 → 0.068 |
+| curl-free field | +0.002 ± 0.003 | −0.01 | 1.001 | fixes | 0.062 → 0.062 |
+
+- **Anything that stops the turning saves the average.** Three mitigations do: a constant λ = 0.01,
+  Experiment B's EMA-pull, and a curl-free field.
+  - None of them makes the live model's MMD² worse.
+  - The curl-free field settles on a different blob: better MMD² (0.062) but worse W2 (0.68 against 0.54).
+- **The penalty must stay on while the average is collected.** Switching it off halfway gives back almost all
+  of the damage (0.42).
+- **The usual anneal leaks.** With λ decayed over the last 20% (Experiment A's best compromise), the map turns
+  1 rad in the final 10,000 steps. That passes the 0.9 threshold, but the averaged model's MMD² ends 19% above
+  the live model's.
+- **EMA-pull stopped the turning completely.** Matched scaling makes its pull as strong as the whole drift,
+  while the push along the free direction is about 2% of it.
+  - In Experiment B it looked like plain noise averaging. Here it pins a free direction.
+  - Experiment B's caveat still holds: β ≥ 0.3 froze training, and collapsed it on MNIST.
+- **Heun helped partly, against the prediction.** It slowed the turning by 41%. A likely reason (untested):
+  at η = 1, Heun is not a small correction. It also evaluates the field at x + V, a full jump toward the local
+  data, where the swirl is apparently weaker. So it changes the field, not only the step.
+
+### What Experiment C shows
+
+- **The curl can make samples circulate, but only with all three ingredients.** Remove any one and it does not:
+  - the ring is achiral;
+  - the curl-free field has no curl;
+  - a 2D MLP fits well enough that V, and with it the push, is too small.
+
+  That is why Experiment B found no orbiting.
+- **The harm is to the map, not to the fit.** A stirred map never settles. Anything that averages weights over
+  time pays for it, and a long EMA pays most.
+- **When the distribution itself turns, the fit cost stays small (≤ 2% MMD² here).** The curl only wins
+  directions the fit barely cares about. Large fit damage would need a non-gradient part that dominates the
+  restoring force. That is what GANs look like near equilibrium, and drifting is built far from it.
+- **Pinning the free direction is the remedy.** The transport penalty or a matched EMA-pull both do it (C5),
+  and either has to stay on through the averaging window. The penalty pins the map at a tilt.
+- **At scale (untested).** Capacity-limited image generators never reach V = 0, and image data has no mirror
+  symmetry to cancel the push. So late-training stirring and a long-EMA penalty could appear there.
+  - Check 1: whether f(ε) keeps changing for fixed ε while the sample statistics stay flat.
+  - Check 2: whether EMA decays of 0.999 and 0.9999 differ in sample spread.
+
 ## Deviations from the proposal, and integrity notes
 
 - **Deviations, each with its reason in PLAN.md:**
@@ -342,6 +545,9 @@ to remove the freedom (the transport penalty), not to damp a rotation.
     switch-off schedule).
 - **Pre-registered vs exploratory.** The decision rules in PLAN.md were fixed before the Experiment A and B
   runs. Everything listed under its amendments 5–8 was added after seeing results and is exploratory.
+  - Experiment C (amendment 9) is also exploratory.
+  - Its rules were written before the 5-seed runs, but after a 2-seed scratch check of C2 and C3. C4 was the
+    only fresh prediction, and it failed.
 - **Bugs found and fixed during the work:**
   - A file-naming bug (`Path.with_suffix` on names with dots) let dotted Experiment B variants overwrite each
     other mid-sweep. It was caught at run 138; the 6 affected files were deleted and the variants rerun.
@@ -353,8 +559,8 @@ to remove the freedom (the transport penalty), not to damp a rotation.
 - **Machines.**
   - Run on a laptop (ARM CPU): most 2D runs, namely Experiment A, the base, Euler, Heun, EMA-pull and part of
     the normalization references.
-  - Run on x86 cloud CPUs: the EMA-push, normalization-reference and EMA-weights-control runs, the κ runs and
-    all extensions.
+  - Run on x86 cloud CPUs: the EMA-push, normalization-reference and EMA-weights-control runs, the κ runs,
+    all extensions, and all of Experiment C, its reports included.
   - Run on a GPU: the large-batch check.
   - Pairing (same initial weights, same noise and data batches per seed) holds on every machine, but the
     numbers are not bit-identical across machines.
@@ -364,10 +570,11 @@ to remove the freedom (the transport penalty), not to damp a rotation.
 
 ## Compute
 
-- **Laptop CPU.** About 300 of the 2D runs (around 1 minute each on one core, 9 in parallel), plus all
-  reports and figures.
-- **Rented cloud machines.** Everything else: 13 jobs on CPU pods (16 vCPU) and a small GPU (RTX PRO 4000),
-  112 machine-minutes in total, about $1. No single job took more than 15 minutes.
+- **Laptop CPU.** About 300 of the 2D runs (around 1 minute each on one core, 9 in parallel), plus the
+  reports and figures of Experiments A and B and the extensions.
+- **Rented cloud machines.** Everything else: 19 jobs on CPU pods (2–32 vCPU) and a small GPU (RTX PRO 4000),
+  about 150 machine-minutes in total, about $1.35. No single job took more than 15 minutes.
+  - Experiment C: 6 of these jobs, about 37 minutes and $0.36.
 
 ## Files
 
@@ -381,6 +588,18 @@ to remove the freedom (the transport penalty), not to damp a rotation.
 - `results/exp_b_summary.md`, `results/exp_b_curl_and_damping.png`, `results/exp_b_effects.png`: Experiment B.
 - `results/extensions/`: `gaussian_ot.md`, `mnist.md`, `fmnist.md`, `agreement.md`, `mnist_samples.png`,
   `fmnist_samples.png`.
-- Not in the repository (about 500 MB): the per-run caches `results/runs/` and `results/extensions/runs/`
+- `experiments/curl_toys.py`: Experiment C.
+  - `sweep` and `report` run C1–C4. `mitigate` runs C5 and its report.
+  - `viz` and `viz-c5` build the explainer's data.
+  - It adds to `drifting_experiments.py`: the pinwheel and mirrored datasets, the size-matched curl-free field
+    (`none-m`), the `jac_skew` metric and the `skew-*` variants.
+- `results/curl/`: Experiment C.
+  - `summary.md`, `curl_toys.png`: C1–C4.
+  - `ema_mitigation.md`, `ema_mitigation.png`: C5.
+  - `explainer/`: an interactive page with the field and its curl, the toy training, and C5. It loads
+    `viz.json` from beside it, so serve the folder (`python -m http.server -d results/curl/explainer`) and open
+    http://localhost:8000.
+- Not in the repository (about 500 MB): the per-run caches `results/runs/`, `results/extensions/runs/` and
+  `results/curl/runs/`
   (each run's config, metrics, history, trajectories and, for the extensions, weights), and the MNIST
   autoencoders and latents. `experiments/README.md` lists the commands that recreate them.

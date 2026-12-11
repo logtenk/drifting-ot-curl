@@ -12,6 +12,8 @@ Fashion-MNIST autoencoders.
   distribution; the penalty should single out the optimal-transport (OT) one.
 - **B. Curl damping.** The method's double-softmax drift field is not a gradient field. Does its rotational
   part make samples orbit instead of settling? If so, do a Heun step or an EMA target damp it?
+- **C. When does the curl circulate?** A follow-up to B. It builds toys where the curl does make samples go
+  round, finds what that hurts, and tests what prevents it.
 
 ![Demo 2: two seeds learn unrelated maps without the penalty, and the same near-OT map with it](demos/figures/02_transport_penalty.png)
 
@@ -47,6 +49,41 @@ Fashion-MNIST autoencoders.
   but plain EMA weights give the same or better fit.
 - **The late motion is the map wandering among equally good maps.** The transport penalty from A removes
   that freedom and shortens late paths by 26–36% at λ = 0.01.
+
+**C (follow-up): the curl can make the map circulate, but only in a model that can't fit chiral data. Then it
+hurts weight averaging, not the fit.**
+
+- **Why B saw nothing.** The non-gradient part of the drift can only move samples along directions that
+  leave the generated density unchanged: it "stirs" the map. It vanishes with the drift once the generator
+  fits. Without normalization, the drift is exactly a gradient flow, of MMD with a Matérn-3/2 kernel.
+- **A toy where it circulates.**
+  - The generator is affine (x = Aε + b), trained on a pinwheel, data that is not its own mirror image.
+  - Its best fit is a round blob, so turning costs nothing. The fit is never exact, so the drift never
+    vanishes.
+  - The map turns at −0.25 rad per 1,000 steps, for as long as it trains. The mirrored pinwheel turns it the
+    other way. A symmetric ring, or a curl-free field, doesn't turn it at all.
+- **What it hurts.** The samples are fine at every moment. A long weight average (EMA, decay 0.9999) blends
+  the turning map and keeps only 38% of the spread, exactly as predicted from the rate. Its MMD² is 8× worse.
+- **The fit barely suffers.** A generator that can only rotate a fixed template turns forever too, but pays
+  under 2% in MMD². The curl only wins where the fit barely depends on the angle.
+- **Fixes (C5).** Anything that stops the turning saves the average, but it has to stay on while the average
+  is collected:
+
+  | fix | weight average keeps | verdict |
+  |---|---|---|
+  | none | 38% | |
+  | λ = 0.01, kept on | 100% | fixes |
+  | EMA-pull toward the model's short average (matched, β = 0.1) | 100% | fixes |
+  | curl-free field | 100% | fixes |
+  | λ = 0.01, annealed over the last 20% | 94% | leaks: the average's MMD² ends 19% above the model's |
+  | Heun step | 58% | partly |
+  | λ = 1e-3 | 43% | no |
+  | λ = 0.01, first half only | 42% | no |
+
+- **One prediction failed.** The swiss roll's leftover map asymmetry at λ = 0.01 is not caused by the curl: a
+  curl-free field leaves the same asymmetry.
+
+![Experiment C: the affine toy's map turns, the transport penalty locks it, the weight average shrinks as predicted, a rigid template turns, and the MLP shows no handedness-set tilt](results/curl/curl_toys.png)
 
 All comparisons are paired over 5 seeds (3 for the extensions), with 95% intervals. Metrics and decision
 rules were fixed before the intervention runs. [`docs/RESULTS.md`](docs/RESULTS.md) has every table and caveat.
@@ -129,7 +166,7 @@ the experiment code.
 ## The full study
 
 [`experiments/`](experiments/) holds the code that produced every number in
-[`docs/RESULTS.md`](docs/RESULTS.md), about 680 training runs in all.
+[`docs/RESULTS.md`](docs/RESULTS.md), about 890 training runs in all.
 [`experiments/README.md`](experiments/README.md) lists the commands.
 
 - [`docs/proposal.md`](docs/proposal.md): the original experiment proposal.
@@ -145,6 +182,12 @@ the experiment code.
   - [`extensions/mnist_samples.png`](results/extensions/mnist_samples.png) and
     [`extensions/fmnist_samples.png`](results/extensions/fmnist_samples.png): the same noise decoded by
     different seeds and variants.
+  - [`curl/curl_toys.png`](results/curl/curl_toys.png) and [`curl/ema_mitigation.png`](results/curl/ema_mitigation.png):
+    Experiment C and its fixes. Their tables are [`curl/summary.md`](results/curl/summary.md) and
+    [`curl/ema_mitigation.md`](results/curl/ema_mitigation.md).
+  - [`curl/explainer/`](results/curl/explainer/): an interactive page. It shows the drift field with its curl, a
+    loop you can resize to read the net push, the toy training (the model beside its weight average), and the
+    fixes. Serve it with `python -m http.server -d results/curl/explainer`, then open http://localhost:8000.
 
 ![MNIST: the same 36 noise vectors in every panel. Two baseline seeds give unrelated digits; with λ = 0.01 the two seeds give nearly the same digits.](results/extensions/mnist_samples.png)
 
@@ -153,7 +196,8 @@ the experiment code.
 ```
 drifting.py              core: data, drift field, curl, trainer, metrics
 demos/                   three runnable demos and their figures
-experiments/             full study: drifting_experiments.py (2D, A and B), extensions.py (Gaussian, MNIST)
+experiments/             full study: drifting_experiments.py (2D, A and B), extensions.py (Gaussian, MNIST),
+                         curl_toys.py (C)
 docs/                    proposal, pre-registered plan, full results
 results/                 summary tables and figures from the full study
 ```
