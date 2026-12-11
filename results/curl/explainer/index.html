@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>How the drift's curl stirs</title>
-<meta name="claude:search" content="An interactive explainer of where the curl in a drifting model's training field comes from and what it does. A vector-field map with a curl heatmap and an adjustable loop shows the net push, and an animation shows a toy generator whose map keeps turning while its weight average shrinks. Charts compare symmetric and chiral data, a curl-free field and a transport penalty, and test seven fixes for the shrinking average, like a lab notebook of vector fields and rotation.">
+<meta name="claude:search" content="An interactive explainer, written for newcomers, of where the curl in a drifting model's training field comes from and what it does. A vector-field map with a curl heatmap and an adjustable loop shows the net push, and an animation shows a toy generator whose map keeps turning while its weight average shrinks. Charts compare symmetric and chiral data, a curl-free field and a transport penalty, and test seven fixes for the shrinking average, like a lab notebook of vector fields and rotation.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;600;700;800&display=swap" rel="stylesheet">
@@ -33,6 +33,11 @@ p{margin:0 0 12px;max-width:66ch}
 .fg b{font-size:clamp(26px,3vw,36px);font-weight:800;letter-spacing:-.02em;white-space:nowrap}
 .fg b.hot{color:var(--brick)}
 .fg span{font-size:14px;color:var(--ink2);line-height:1.35}
+.terms{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,15em),1fr));gap:12px 24px;margin-top:18px}
+.terms div{border-top:1px solid var(--ink);padding-top:8px;font-size:14px;line-height:1.45}
+.terms b{display:block;font-size:15px;margin-bottom:2px}
+.terms span{color:var(--ink2)}
+a{color:inherit;text-decoration-thickness:1px;text-underline-offset:2px}
 .duo{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px;margin-top:22px}
 .pane{background:var(--panel);padding:16px;border:1px solid var(--hair)}
 .cap{font-size:14px;color:var(--ink2);margin:4px 0 10px;max-width:none}
@@ -85,20 +90,26 @@ td .sw{display:inline-block;width:12px;height:12px;margin-right:8px;vertical-ali
 <header class="band"><div class="wrap">
   <div class="top">
     <div>
-      <h1>No toy adds the curl. The drift makes it, and a toy lets it turn the map.</h1>
-      <p class="lede">The curl comes from the drifting method itself: the double softmax that normalizes the drift's weights. The toy only gives it room to act. It is a generator that can just stretch and turn its noise (x = Aε + b), trained on a pinwheel, a shape that is not its own mirror image.</p>
+      <h1>How a small spin in drifting-model training can ruin the averaged model</h1>
+      <p class="lede"><a href="https://arxiv.org/abs/2602.04770">Drifting models</a> learn to turn random noise into data in one step. During training, each generated sample gets a nudge, the drift: toward nearby real data and away from the model's other samples. Because of how the method weights those nudges, they carry a small spin. Usually that spin is harmless. But in a model that can't fit its data exactly, it keeps reshuffling which noise point produces which output, forever. Each sample still looks right, yet the running average of the model's weights, the version large models often ship, blurs toward the middle.</p>
     </div>
     <div class="figs">
-      <div class="fg"><b class="hot" id="kRate">−0.24</b><span>radians per 1,000 steps: the toy's map turns at this rate for as long as it trains</span></div>
+      <div class="fg"><b class="hot" id="kRate">−0.24</b><span>radians per 1,000 steps: in the toy below, the model keeps turning at this rate for as long as it trains</span></div>
       <div class="fg"><b id="kEma">38%</b><span>of the model's spread is left in its long weight average (EMA 0.9999), whose MMD² is <span id="kMmd">8×</span> worse</span></div>
       <div class="fg"><b>0</b><span>turning on a symmetric shape, or with a curl-free field</span></div>
     </div>
   </div>
+  <div class="terms">
+    <div><b>The drift</b><span>The nudge each generated sample gets in training: toward nearby data, away from the other samples. When the samples match the data, the nudges cancel and training settles.</span></div>
+    <div><b>Curl, or spin</b><span>How much a field of arrows turns around a point. A field with no curl is like the slope of a hill: follow it round a loop and the pushes cancel. A field with curl can push you round in circles.</span></div>
+    <div><b>The map</b><span>Which noise point becomes which output. Two models can make exactly the same set of samples with different maps.</span></div>
+    <div><b>Weight average (EMA)</b><span>A second copy of the model whose weights trail the model's, averaging roughly its last 10,000 steps here. Often shipped as the final model because it smooths out noise.</span></div>
+  </div>
   <div id="load">Loading the runs…</div>
   <div class="duo">
     <section class="pane" id="fieldPane" aria-label="The drift field and its curl">
-      <h3>The field the toy's samples feel</h3>
-      <p class="cap">Arrows show where the drift pushes a sample. Colour is the curl, the field's local spin: red turns counterclockwise, blue clockwise. The circle is a loop: walk it once and add up how much the field pushes you along the way.</p>
+      <h3>The drift, drawn as arrows, for a pinwheel of data</h3>
+      <p class="cap">Grey dots are the data. Arrows show which way the drift pushes a sample at each spot. Colour is the curl: red spins counterclockwise, blue clockwise. The circle is a loop; the line under the map adds up how much the arrows push along it. "Curl-free" is the same drift with its weight normalization removed.</p>
       <div class="ctl">
         <span class="seg" id="fNorm"><button data-v="double" aria-pressed="true">Drifting field</button><button data-v="none" aria-pressed="false">Curl-free</button></span>
         <span class="seg" id="fDs"><button data-v="pinwheel" aria-pressed="true">Pinwheel</button><button data-v="pinwheel-mirror" aria-pressed="false">Mirrored</button><button data-v="ring" aria-pressed="false">Ring</button></span>
@@ -108,8 +119,8 @@ td .sw{display:inline-block;width:12px;height:12px;margin-right:8px;vertical-ali
       <p class="read" id="fRead"></p>
     </section>
     <section class="pane" id="toyPane" aria-label="The toy generator training">
-      <h3>The toy, training for 60,000 steps</h3>
-      <p class="cap">Each dot is the output for one of 600 fixed noise points. The dark wedge is the same 60° slice of noise throughout, with a hand from the centre. Left: the model. Right: the running average of its weights (EMA, decay 0.9999), the version large models often ship.</p>
+      <h3>A model that can't fit, training for 60,000 steps</h3>
+      <p class="cap">This toy model can only stretch, turn and shift its noise, so the best it can do is a round blob over the star. Each dot is its output for one of 600 fixed noise points. The dark wedge is the same slice of noise throughout, with a hand from the centre, so you can see the map turn. Left: the model. Right: its weight average.</p>
       <div class="ctl">
         <button class="play" id="tPlay">Pause</button>
         <span class="seg" id="tNorm"><button data-v="double" aria-pressed="true">Drifting field</button><button data-v="none" aria-pressed="false">Curl-free</button></span>
@@ -127,9 +138,9 @@ td .sw{display:inline-block;width:12px;height:12px;margin-right:8px;vertical-ali
 <main class="band"><div class="wrap">
   <section class="sec" id="where">
     <div>
-      <h2>The normalization breaks the landscape, and the pinwheel keeps the spin from cancelling</h2>
-      <p>The drift moves each sample toward nearby data and away from the model's other samples. Without normalization, each of those pulls is the slope of a smooth landscape, so the field always points downhill. A slope can't send you round in circles: walk any loop and the pushes cancel exactly.</p>
-      <p>Drifting normalizes the pull weights twice, along rows and columns (the double softmax). A sample's pull then depends on where every other sample is, which breaks the landscape, and the field picks up a small spin: curl.</p>
+      <h2>The spin comes from how drifting weights its nudges, and a lopsided shape keeps it from cancelling</h2>
+      <p>If each data point simply pulled with a strength set by its distance, the drift would be the slope of one smooth landscape. It would always point downhill, and a slope can't send you round in circles: walk any loop and the pushes cancel exactly.</p>
+      <p>Drifting doesn't use raw distances. It turns them into weights that sum to one, twice: once over each sample's neighbours and once over each data point's neighbours (the "double softmax"). A sample's pull then depends on where every other sample is. That breaks the landscape, and the field picks up a small spin.</p>
       <p>On a symmetric shape, spin one way in one place is cancelled by spin the other way in another. The pinwheel's arms all curve the same way, so the spin doesn't cancel. Every loop around the centre has a net push: clockwise for this pinwheel, counterclockwise for its mirror image. The chart follows the data chosen in the field map above.</p>
     </div>
     <div class="pane"><h3>Net push around a loop, by loop size</h3><p class="cap">Mean push along the loop, as % of the field's typical strength where the samples are. Negative is clockwise.</p><div class="fig" id="pushFig"><svg></svg><div class="tip"></div></div></div>
@@ -138,8 +149,8 @@ td .sw{display:inline-block;width:12px;height:12px;margin-right:8px;vertical-ali
   <section class="sec" id="why">
     <div>
       <h2>The toy keeps turning because nothing pushes back</h2>
-      <p>The toy can only stretch, turn and shift its noise. Its best fit to the pinwheel is a round blob. A round blob looks the same at any angle, so turning costs nothing and nothing resists it. The fit is never exact, so the drift never fades to zero, and its net spin turns the map at a steady rate for as long as training runs.</p>
-      <p>Take away any one ingredient and the turning stops: a symmetric shape, a curl-free field, or a penalty on how far the map moves the noise (λ, from Experiment A). The penalty locks the map, but tilted away from where it would otherwise sit.</p>
+      <p>The toy's best fit to the pinwheel is a round blob. A round blob looks the same at any angle, so turning costs nothing and nothing resists it. The fit is never exact, so the drift never fades to zero, and its net spin turns the map at a steady rate for as long as training runs.</p>
+      <p>Take away any one ingredient and the turning stops: use a symmetric shape such as a ring, a curl-free field, or a penalty on how far the model moves each noise point (λ sets its strength). The penalty locks the map, but tilted away from where it would otherwise sit.</p>
       <div class="scroll"><table aria-label="Turning rate by condition"><thead><tr><th>Condition, 5 seeds</th><th class="n">Turn per 1,000 steps</th><th>Result</th></tr></thead><tbody id="rateRows"></tbody></table></div>
     </div>
     <div class="pane"><h3>Angle of the map during training</h3>
@@ -151,7 +162,7 @@ td .sw{display:inline-block;width:12px;height:12px;margin-right:8px;vertical-ali
     <div>
       <h2>What it hurts: anything that averages the model over time</h2>
       <p>At every moment the samples are fine, because turning a round blob changes nothing you can see. What breaks is averaging. The average of positions around a circle lands near its centre, so a weight average of a turning map shrinks toward the middle. It is like a long-exposure photo of a spinning fan.</p>
-      <p>The longer the average, the more turning it blends. A 100-step average (decay 0.99) sees almost nothing. A 10,000-step average (decay 0.9999) keeps <b id="hEma">38%</b> of the spread, and its MMD² rises from <span id="hM1">0.072</span> to <span id="hM2">0.577</span>. The measured shrink matches the prediction from the turning rate alone. On the ring, which doesn't turn, the average is untouched. The next section tests what prevents it.</p>
+      <p>The longer the average, the more turning it blends. A 100-step average (decay 0.99) sees almost nothing. A 10,000-step average (decay 0.9999) keeps <b id="hEma">38%</b> of the spread. Its MMD², a standard distance between generated samples and data (lower is better), rises from <span id="hM1">0.072</span> to <span id="hM2">0.577</span>. The measured shrink matches the prediction from the turning rate alone. On the ring, which doesn't turn, the average is untouched. The next section tests what prevents it.</p>
     </div>
     <div class="pane"><h3>Spread of the weight average, relative to the model</h3><p class="cap">Dots: 5 seeds, 60,000 steps. Lines: predicted from the turning rate alone, (1 − d) / |1 − d·e<sup>iω</sup>|. <span style="color:var(--brick);font-weight:700">■</span> pinwheel, which turns &nbsp;<span style="color:var(--aqua);font-weight:700">■</span> ring, which doesn't</p><div class="fig" id="emaFig"><svg></svg><div class="tip"></div></div></div>
   </section>
@@ -159,8 +170,8 @@ td .sw{display:inline-block;width:12px;height:12px;margin-right:8px;vertical-ali
   <section class="sec" id="fix">
     <div>
       <h2>What saves the average: stop the turning, and keep it stopped</h2>
-      <p>Seven fixes were tried on the toy, each for 60,000 steps over 5 seeds. Anything that stops the map from turning saves the average: a transport penalty kept on (λ = 0.01), a pull toward the model's own short average (EMA-pull), or a curl-free field. None of them makes the live model's MMD² worse.</p>
-      <p>Timing matters as much as the fix. The average looks back about 10,000 steps, so the fix has to be on during that stretch. With the penalty switched off halfway, the map turns freely again. With the usual fade-out over the last 20% of training, it turns <b id="c5Turn">1.0 rad</b> in the final 10,000 steps, and the average's MMD² ends <b id="c5Leak">19%</b> above the model's. A gentler penalty (λ = 1e-3) doesn't slow the turning over 60,000 steps. A Heun step slows it by <b id="c5Heun">41%</b>.</p>
+      <p>Seven fixes were tried on the toy, each for 60,000 steps over 5 seeds. Anything that stops the map from turning saves the average: the penalty kept on (λ = 0.01), a tug toward the model's own short-term average ("EMA-pull"), or a curl-free field. None of them makes the model's own MMD² worse.</p>
+      <p>Timing matters as much as the fix. The average looks back about 10,000 steps, so the fix has to be on during that stretch. With the penalty switched off halfway, the map turns freely again. With the usual fade-out over the last 20% of training, it turns <b id="c5Turn">1.0 rad</b> in the final 10,000 steps, and the average's MMD² ends <b id="c5Leak">19%</b> above the model's. A gentler penalty (λ = 1e-3) doesn't slow the turning over 60,000 steps. A Heun step, a more careful update rule, slows it by <b id="c5Heun">41%</b>.</p>
       <div class="scroll"><table aria-label="Fixes tested against the shrinking average"><thead><tr><th>Fix, 5 seeds</th><th class="n">Average keeps</th><th class="n">MMD², model → average</th><th>Verdict</th></tr></thead><tbody id="c5Rows"></tbody></table></div>
       <p class="cap">Point at a row to pick out its line. The rule was set before the runs: a fix if the average keeps at least 90% of the spread, partly from 50%.</p>
     </div>
@@ -186,7 +197,18 @@ td .sw{display:inline-block;width:12px;height:12px;margin-right:8px;vertical-ali
     </div>
   </section>
 
-  <div class="foot"><p>Source: Experiment C of the drifting-models toy benchmark (RESULTS.md and results/curl/ in the project). Training: AdamW, learning rate 1e-3, batch 256, three temperatures. Field maps are averaged over 40 batches of 256 samples and 256 data points, drawn from the round blob the toy settles on. The animations show seed 0; rates and spreads use 5 seeds.</p></div>
+  <section class="sec" id="meaning">
+    <div>
+      <h2>What this means in practice</h2>
+      <p>In this study's ordinary 2D models, the spin did nothing measurable. Those models fit their data well, so the drift and its spin fade out as training converges.</p>
+    </div>
+    <div>
+      <p><b>It can matter when two things meet:</b> a model that can't fit its data exactly, which is the normal case for large image models, and a long weight average. That combination is untested at scale. The tell-tale sign is an averaged model that looks blurrier or more "average" than the live one.</p>
+      <p><b>If you train a drifting model with a long weight average:</b> keep a stabilizing term on through the end of training (the penalty or the EMA-pull), or compare the averaged model with the live one before shipping it.</p>
+    </div>
+  </section>
+
+  <div class="foot"><p>Paper: Deng et al., <a href="https://arxiv.org/abs/2602.04770">Generative Modeling via Drifting</a> (2026). Source: Experiment C of the drifting-models toy benchmark (RESULTS.md and results/curl/ in the project). Training: AdamW, learning rate 1e-3, batch 256, three temperatures. Field maps are averaged over 40 batches of 256 samples and 256 data points, drawn from the round blob the toy settles on. The animations show seed 0; rates and spreads use 5 seeds.</p></div>
 </div></main>
 
 <script>
@@ -384,7 +406,8 @@ function rateTable() {
 }
 
 /* ---------- C5: fixes ---------- */
-const C5SHORT = ['none', 'λ 0.01', 'λ 1e-3', 'λ annealed', 'λ first half', 'Heun', 'EMA-pull', 'curl-free'];
+const C5SHORT = ['none', 'λ 0.01', 'λ 1e-3', 'λ faded', 'λ first half', 'Heun', 'EMA-pull', 'curl-free'];
+const C5NAME = ['No fix', 'Penalty λ = 0.01, kept on', 'Gentler penalty, λ = 1e-3', 'Penalty λ = 0.01, faded out over the last 20%', 'Penalty λ = 0.01, first half only', 'Heun step', 'EMA-pull, a tug toward the short average', 'Curl-free field'];
 const c5col = (m, i) => i === 0 ? col('--ink') : m.verdict === 'fixes' ? col('--aqua') : m.verdict === 'does not help' ? col('--ink2') : col('--blue');
 const meanCurve = runs => runs[0].map((p, j) => [p[0], runs.reduce((s, r) => s + r[j][1], 0) / runs.length]);
 const halfSlope = runs => { const c = meanCurve(runs).filter(p => p[0] >= 30000), n = c.length, mx = c.reduce((s, p) => s + p[0], 0) / n, my = c.reduce((s, p) => s + p[1], 0) / n; return c.reduce((s, p) => s + (p[0] - mx) * (p[1] - my), 0) / c.reduce((s, p) => s + (p[0] - mx) ** 2, 0); };
@@ -409,7 +432,7 @@ function c5Table() {
   const tb = $('#c5Rows'); tb.replaceChildren();
   D.c5.forEach((m, i) => {
     const tr = document.createElement('tr'), a = document.createElement('td'), b = document.createElement('td'), c = document.createElement('td'), d = document.createElement('td'), sw = document.createElement('span');
-    sw.className = 'sw'; sw.style.background = c5col(m, i); a.append(sw, i === 0 ? 'None (the C2 runs)' : m.name);
+    sw.className = 'sw'; sw.style.background = c5col(m, i); a.append(sw, C5NAME[i] || m.name);
     b.className = 'n'; b.textContent = Math.round(m.end.reduce((s, v) => s + v, 0) / m.end.length * 100) + '%';
     c.className = 'n'; c.textContent = `${m.mmd_live.toFixed(3)} → ${m.mmd_ema.toFixed(3)}`;
     d.className = 'verdict'; d.textContent = i === 0 ? '—' : m.verdict;
