@@ -1,73 +1,69 @@
 # Drifting Models: a transport penalty and a curl check
 
-[Drifting Models](https://arxiv.org/abs/2602.04770) are a new kind of one-step generator. During training,
-each generated sample is nudged toward the real data (the "drift"), and the network learns to output the
-nudged samples. We tested two proposed changes to it on problems small enough to measure everything exactly:
-2D toy shapes, and 16-number codes of MNIST digits and Fashion-MNIST clothing images.
+[Drifting Models](https://arxiv.org/abs/2602.04770) (Deng et al., 2026) train a one-step generator f: noise
+ε → data. At each step a drift field V moves the generated samples toward the data, and f is regressed onto
+the moved samples. We test two proposed changes, a transport-cost penalty and curl damping, on 2D toy sets and
+on the 16-d autoencoder latents of MNIST and Fashion-MNIST.
 
-**Part 1** walks through the findings in plain words. **Part 2** has the definitions, numbers, caveats and
-code. To run the demos, see [Quick start](#quick-start).
+**Part 1** summarizes the findings. **Part 2** has the definitions, all the numbers, the caveats and the code.
+To run the demos, see [Quick start](#quick-start).
 
 ## Part 1: what we found
 
-### 1. Left alone, the model picks an arbitrary noise-to-data mapping
+### 1. Without a penalty, the noise-to-data map is arbitrary
 
-The generator turns random noise into data, but nothing in training says which noise point should become
-which data point, so every training run scrambles it differently. Below, each noise point keeps its color in
-the output: the two runs without the penalty (columns 2 and 3) color the shapes differently.
+The drift only matches distributions, so nothing fixes which ε goes to which data point, and each seed learns a
+different map. Below, each output keeps the color of its noise point: the two λ = 0 seeds (columns 2 and 3)
+disagree.
 
-![Each noise point keeps its color in the output. Without the penalty two runs scramble the colors differently; with it both match the cheapest assignment.](demos/figures/02_transport_penalty.png)
+![Each output keeps its noise point's color. With λ = 0 two seeds learn different maps; with λ = 0.01 both match the exact OT assignment.](demos/figures/02_transport_penalty.png)
 
-### 2. A small "don't move far" penalty makes every run learn the same, shortest mapping
+### 2. The transport penalty selects the optimal-transport map
 
-A small cost on how far each noise point travels makes every run learn nearly the same mapping, close to the
-cheapest one possible (columns 4 to 6 above), at little or no cost to sample quality. On MNIST, two runs with
-the penalty mostly draw the same digit from the same noise (top row, right half); without it they agree only
-by chance (left half).
+Adding λ‖f(ε) − ε‖² with λ = 0.01 makes every seed learn nearly the same map, close to the exact OT assignment
+(columns 4 to 6), with little or no loss in fit. On MNIST latents, two seeds then decode the same noise to the
+same digit 56% of the time (top row, right), against 10% (chance) without it (left).
 
-![The same noise drawn by different runs: two runs without the penalty give unrelated digits, two runs with it give mostly the same digits](results/extensions/mnist_samples.png)
+![The same noise decoded by different seeds: unrelated digits at λ = 0, mostly the same digits at λ = 0.01](results/extensions/mnist_samples.png)
 
-### 3. The drift has a swirl, but samples don't go in circles
+### 3. The drift field has curl, but samples don't orbit
 
-The drift is not a pure downhill push: it also swirls around each cluster of data (red and blue on the
-left), which raised the worry that samples would orbit forever. They don't. Late in training they jitter in
-place (right), so the proposed anti-swirl fixes had nothing to fix.
+The double-softmax drift is not a gradient field, and its curl is strong around every mode (left). Yet late in
+training the samples jitter rather than circulate (right), so curl damping had nothing to fix.
 
-![Left three panels: the swirl of the drift under three versions of the method. Right: late-training paths of 20 samples, which jitter instead of circling](demos/figures/03_curl_no_orbits.png)
+![The curl of the drift under three normalizations, and late-training sample paths that jitter instead of circulating](demos/figures/03_curl_no_orbits.png)
 
-### 4. The swirl does turn the mapping when the model can't fit lopsided data
+### 4. The curl does rotate the map of a model that can't fit chiral data
 
-With a model too simple to fit a pinwheel, a shape that is not its own mirror image, the swirl never dies out
-and slowly rotates the whole mapping, forever. Each snapshot looks fine, but averaging the model's weights
-over training (the common "EMA" trick) blends rotated copies and shrinks the output to 38% of its size (top
-right). Without the swirl (bottom row), nothing turns.
+An affine generator on a pinwheel never fits, so V never vanishes, and its curl turns the whole map at a steady
+rate, forever. Each snapshot fits as well as ever, but the EMA of the weights (decay 0.9999) averages rotated
+maps and shrinks to 38% of the spread (top right). A curl-free field does not turn (bottom).
 
-![Top: with the method's drift the model's mapping keeps turning and its weight average shrinks. Bottom: with a swirl-free drift neither happens](demos/figures/04_curl_stirs.gif)
+![Top: under the double-softmax field the map keeps turning and the weight EMA shrinks. Bottom: under a curl-free field neither happens.](demos/figures/04_curl_stirs.gif)
 
-### 5. Keeping the penalty on stops the turning
+### 5. Keeping λ on stops the rotation
 
-The same small penalty from finding 2 locks the mapping in place, and the averaged model is fine again. It has
-to stay on while the average is collected: switching it off early lets the turning come back.
+λ = 0.01 locks the map and saves the EMA, and so do a curl-free field and a matched EMA-pull term. λ has to
+stay on while the EMA accumulates: switched off halfway, the rotation returns.
 
-### 6. On real image data the swirl mostly cancels, but the mapping still wanders
+### 6. On 16-d image latents the curl is diluted, but the map still wanders
 
-In 16 dimensions the swirls at different points pull in different directions and largely cancel. Even so,
-the mapping keeps drifting, with or without the swirl, until each noise point ends up somewhere unrelated.
-On Fashion-MNIST a faint steady rotation also survives.
+In 16-d the curl at each point turns a randomly oriented plane, so the net rotation largely cancels. The map
+still diffuses, with or without curl, until fixed noise decodes to unrelated images within about 30,000 steps;
+on Fashion-MNIST a weak curl-driven spin also survives.
 
-### 7. Weight averaging usually survives that, unless the mapping moves too fast
+### 7. The weight EMA survives that, unless the map moves too fast
 
-Averaging a network's weights over the usual window still gives sharp images, even though the mapping has
-moved (left: different digits from the model's, but crisp). When the mapping moves fast, as in our widest
-network, the average breaks (middle), and keeping the penalty on prevents it (right).
+For an MLP the weight EMA is a new, sharp map rather than a blur (left: different digits, still crisp), while
+an EMA of the outputs blurs. When the map moves fast, here at width 2048, the weight EMA's FD is 86% worse than
+the checkpoints it averages (middle); a curl-free field cuts that to 18%, and λ = 0.01 to 6% (right).
 
-![The same 8 noise inputs through the model, the average of its weights, and the average of its outputs: MNIST at width 512, Fashion-MNIST at width 2048, and the same with the penalty](results/motion/overview_samples.png)
+![The same 8 noise vectors through the model, its weight EMA and its output EMA: MNIST at width 512, Fashion-MNIST at width 2048, and the same with λ = 0.01](results/motion/overview_samples.png)
 
 ### In short
 
-- For a well-defined, reproducible noise-to-data mapping, add the small transport penalty.
-- If you average weights over long stretches of training, check that the mapping isn't drifting, or keep the
-  penalty on.
+- For a well-defined, seed-independent map, add the transport penalty (λ ≈ 0.01).
+- If you keep a long weight EMA, check that the map isn't drifting or spinning within its window, or keep λ on.
 
 ## Part 2: details
 
