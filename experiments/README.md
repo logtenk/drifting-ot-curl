@@ -54,5 +54,23 @@ python experiments/extensions.py mnist --dataset fmnist --workers 8 --variants \
 python experiments/extensions.py agreement
 ```
 
+## Experiment C: when does the curl make samples circulate?
+
+```bash
+# C1-C4: field-level push, affine toy (incl. 60,000-iteration EMA runs), rigid template, MLP tilt test.
+# About 200 runs; the 60,000-iteration runs take about 7 minutes each on one core.
+python experiments/curl_toys.py sweep --workers 32
+python experiments/curl_toys.py report        # results/curl/summary.md, results/curl/curl_toys.png
+
+# C5: seven fixes for the shrinking weight average (35 runs of 60,000 iterations), then its report
+python experiments/curl_toys.py mitigate --workers 32   # results/curl/ema_mitigation.{md,png}
+
+# Data for the explainer page (re-runs two 60,000-iteration toys with weight snapshots)
+python experiments/curl_toys.py viz && python experiments/curl_toys.py viz-c5
+cp results/curl/viz.json results/curl/explainer/
+```
+
+`--smoke` on `sweep` and `mitigate` runs tiny versions into `results/curl_smoke/`, to check the code.
+
 The multi-temperature check that chose the baseline (τ = 0.1 against τ ∈ {0.05, 0.1, 0.2}) ran with an
 earlier version of the script. Its outcome is recorded in `docs/PLAN.md`, amendment 2.

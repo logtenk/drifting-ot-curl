@@ -10,3 +10,6 @@ results/runs/
 results/extensions/runs/
 results/extensions/mnist/
 results/extensions/fmnist/
+results/curl/runs/
+results/curl_smoke/
+results/curl/viz.json
