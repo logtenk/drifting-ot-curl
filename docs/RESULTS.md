@@ -901,10 +901,10 @@ weight average: the decay-0.9999 EMA against lag-matched, the 50,000 window agai
 
 - **Laptop CPU.** About 300 of the 2D runs (around 1 minute each on one core, 9 in parallel), plus the
   reports and figures of Experiments A and B and the extensions.
-- **Rented cloud machines.** Everything else: 40 jobs on CPU pods (2–32 vCPU) and a small GPU (RTX PRO 4000),
-  about 465 machine-minutes in total, about $5.
-  - Experiment C: 25 of these jobs, about 340 minutes and $3.97.
-  - C7 alone: 18 jobs, 285 minutes and $3.46. Its longest job, the width-2048 runs on the GPU, took
+- **Rented cloud machines.** Everything else: 44 jobs on CPU pods (2–32 vCPU) and a small GPU (RTX PRO 4000),
+  about 490 machine-minutes in total, about $5.
+  - Experiment C: 29 of these jobs, about 365 minutes and $4.02.
+  - C7 alone: 22 jobs, 309 minutes and $3.51. Its longest job, the width-2048 runs on the GPU, took
     105 minutes.
 
 ## Files
@@ -938,10 +938,11 @@ weight average: the decay-0.9999 EMA against lag-matched, the 50,000 window agai
   - `fieldgeom`: where the curl lives;
   - `torque`: C1 in d dimensions;
   - `pullback`: the feature-space identity;
-  - `report`.
+  - `report`;
+  - `overview`: the README's two summary figures.
 - `results/motion/`: C7.
   - Tables: `summary.md`, `fieldgeom.md` (with `.json`), `torque.md` (with `.json`), `pullback.json`.
-  - Figures: `motion.png`, `motion_samples.png`.
+  - Figures: `motion.png`, `motion_samples.png`; `overview.png` and `overview_samples.png` summarize them.
 - Not in the repository (too large): the per-run caches `results/runs/`, `results/extensions/runs/` and
   `results/curl/runs/`
   and `results/motion/runs/` (each run's config, metrics, history, trajectories and, for the extensions and C7, weights), and the MNIST

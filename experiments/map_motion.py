@@ -31,6 +31,7 @@ Run from the repository root, after `experiments/extensions.py mnist-prep` for b
     python experiments/map_motion.py torque                              # C1's push in 16-d
     python experiments/map_motion.py pullback --points 10                # feature-space check (see cmd_pullback)
     python experiments/map_motion.py report                              # tables and figures, results/motion/
+    python experiments/map_motion.py overview                            # overview.png, overview_samples.png
     python experiments/map_motion.py run --task mnist --smoke            # tiny versions into results/motion_smoke/
 """
 from __future__ import annotations
@@ -1045,6 +1046,129 @@ def cmd_pullback(a):
     print(json.dumps(res, indent=1))
 
 
+# ----------------------------------------------------------------- overview figure (for a README)
+def cmd_overview(a):
+    """Two figures from the finished runs: overview.png (what moves, and what long weight averages cost) and
+    overview_samples.png (the same noise through the model, its weight average and its output average)."""
+    from matplotlib.lines import Line2D
+    from matplotlib.ticker import FixedLocator, NullLocator
+    plt = de._plt()
+    out = out_dir(False)
+    colors = {"double": de.SERIES[0], "none-m": de.SERIES[1], "double-lam": de.SERIES[2]}
+    legend_name = {"double": "double softmax (has curl)", "none-m": "curl-free field",
+                   "double-lam": "double softmax + λ = 0.01"}
+    R = {t: load_runs(t, False) for t in ("mnist", "fmnist")}
+
+    def longavg(t, g, f):
+        rs = []
+        for s in SEEDS:
+            p = out / "runs" / f"longavg__{Motion(g, f, s, 100000, t).stem()}.json"
+            if p.exists():
+                rs.append(json.loads(p.read_text()))
+        return rs
+
+    fig, axes = plt.subplots(2, 3, figsize=(13.5, 8.6))
+    # a, b: decorrelation against lag, MLP-512
+    for ax, t, title in ((axes[0, 0], "mnist", "a.  MNIST, width 512: the map wanders"),
+                         (axes[0, 1], "fmnist", "b.  Fashion-MNIST, width 512: as much")):
+        for f in FIELDS:
+            rs = R[t][("mlp512", f)]
+            ks = sorted(int(k) for k in rs[0]["final"]["msd"])
+            ys = np.array([[r["final"]["msd"][str(k)] for k in ks] for r in rs]).mean(0)
+            ax.plot(ks, ys, "o-", color=colors[f], lw=2, ms=5, mec="white", mew=0.8, zorder=3)
+        ax.axvline(10000, color=de.GRAY, lw=1, ls=":")
+        ax.text(9000, 0.0032, "horizon of a\ndecay-0.9999 EMA", fontsize=7.5, color=de.INK2, ha="right", va="bottom")
+        ax.axhline(1, color=de.GRAY, lw=0.8)
+        ax.text(12, 1.08, "1 = unrelated maps", fontsize=7.5, color=de.INK2, va="bottom")
+        ax.set(xscale="log", yscale="log", ylim=(0.0025, 2.2), title=title, xlabel="lag (iterations)",
+               ylabel="decorrelation r of the map (0 = same map)")
+    # c: spin consistency, double softmax, per generator and data set
+    ax = axes[0, 2]
+    gens = list(GENS_ALL)
+    for gi, g in enumerate(gens):
+        for t, dx, filled in (("mnist", -0.16, False), ("fmnist", 0.16, True)):
+            rs = R[t].get((g, "double"))
+            if not rs:
+                continue
+            vals = [r["final"]["skew"]["1000"]["consistency"] for r in rs]
+            ax.scatter([gi + dx] * len(vals), vals, s=34, zorder=3, linewidth=1.2,
+                       facecolor=colors["double"] if filled else "white", edgecolor=colors["double"])
+            ax.hlines(np.mean(vals), gi + dx - 0.1, gi + dx + 0.1, color=colors["double"], lw=2, zorder=2)
+    ax.axhline(0.5, color=de.GRAY, lw=1, ls=(0, (4, 3)))
+    ax.text(len(gens) - 0.55, 0.52, "spin threshold", fontsize=7.5, color=de.INK2, ha="right", va="bottom")
+    ax.axhline(0, color=de.GRAY, lw=0.8)
+    ax.text(len(gens) - 0.55, -0.62, "curl-free and λ = 0.01:\nno spin on either data set", fontsize=7.5,
+            color=de.INK2, ha="right", va="bottom")
+    ax.set_xticks(range(len(gens)), ["affine"] + [f"MLP-{g[3:]}" for g in gens[1:]])
+    ax.set(ylim=(-0.7, 1.08), title="c.  A spin survives only on Fashion-MNIST",
+           ylabel="consistency of the rotation (dot = seed)")
+    ax.legend(handles=[Line2D([], [], ls="", marker="o", ms=6, mfc=colors["double"], mec=colors["double"],
+                              label="Fashion-MNIST"),
+                       Line2D([], [], ls="", marker="o", ms=6, mfc="white", mec=colors["double"], label="MNIST")],
+              fontsize=8, loc="lower left", title="double softmax", title_fontsize=8)
+    # d, e, f: FD of the weight average over the checkpoints it averages
+    xs_win = {"10000": 1.5, "20000": 2.5, "50000": 3.5}
+    for ax, t, g, title in ((axes[1, 0], "mnist", "mlp512", "d.  MNIST, width 512: no spin"),
+                            (axes[1, 1], "fmnist", "mlp512", "e.  Fashion-MNIST, width 512: spin"),
+                            (axes[1, 2], "fmnist", "mlp2048", "f.  Fashion-MNIST, width 2048: faster")):
+        for fi, f in enumerate(FIELDS):
+            dx = (fi - 1) * 0.09
+            ema = np.array([r["final"]["weight_ema0.9999"]["fd"] / r["final"]["lagmatched0.9999"]["fd"]
+                            for r in R[t][(g, f)]])
+            ax.vlines(0 + dx, ema.min(), ema.max(), color=colors[f], lw=1, alpha=0.6)
+            ax.plot([0 + dx], [ema.mean()], "o", color=colors[f], ms=6, mec="white", mew=0.8, zorder=3)
+            rs = longavg(t, g, f)
+            wins = sorted(rs[0]["windows"], key=int)
+            rel = np.array([[r["windows"][w]["weight_avg"]["fd"] / r["windows"][w]["ckpts"]["fd"] for w in wins]
+                            for r in rs])
+            xs = [xs_win[w] + dx for w in wins]
+            ax.vlines(xs, rel.min(0), rel.max(0), color=colors[f], lw=1, alpha=0.6)
+            ax.plot(xs, rel.mean(0), "o-", color=colors[f], lw=2, ms=6, mec="white", mew=0.8, zorder=3)
+        ax.axvline(0.75, color=de.GRID, lw=1.2)
+        ax.axhline(1, color=de.GRAY, lw=0.8)
+        ax.set_yscale("log")
+        ticks = [0.75, 1, 1.5, 2, 3, 5, 7]
+        ax.yaxis.set_major_locator(FixedLocator(ticks))
+        ax.yaxis.set_minor_locator(NullLocator())
+        ax.set_yticklabels(["−25%", "0", "+50%", "+100%", "+200%", "+400%", "+600%"])
+        ax.set_xticks([0, 1.5, 2.5, 3.5], ["EMA,\ndecay 0.9999", "10,000", "20,000", "50,000"])
+        ax.set(xlim=(-0.5, 4.0), ylim=(0.68, 7.8), title=title,
+               xlabel="left: EMA;  right: uniform average over a window of (iterations)",
+               ylabel="FD of the weight average vs what it averages")
+    for a_ in axes.flat:
+        de._grid(a_)
+    fig.legend(handles=[Line2D([], [], color=colors[f], lw=2, marker="o", ms=5, mec="white", label=legend_name[f])
+                        for f in FIELDS], loc="upper center", ncol=3, frameon=False, fontsize=9,
+               bbox_to_anchor=(0.5, 1.0))
+    fig.text(0.008, 0.955, "What moves", fontsize=10.5, fontweight="bold", color=de.INK)
+    fig.text(0.008, 0.475, "What a long weight average costs (lines: mean of 3 seeds; whiskers: seed range)",
+             fontsize=10.5, fontweight="bold", color=de.INK)
+    fig.tight_layout(rect=(0, 0, 1, 0.95), h_pad=3.2)
+    fig.savefig(out / "overview.png", dpi=150)
+    plt.close(fig)
+
+    # the same 8 noise vectors: model, weight average, output average (seed 0)
+    blocks = (("mnist", "mlp512", "double", "MNIST, width 512"),
+              ("fmnist", "mlp2048", "double", "Fashion-MNIST, width 2048"),
+              ("fmnist", "mlp2048", "double-lam", "Fashion-MNIST, width 2048, λ = 0.01"))
+    fig, axes = plt.subplots(1, len(blocks), figsize=(13.5, 2.0))
+    for bi, (ax, (t, g, f, title)) in enumerate(zip(axes, blocks)):
+        smp = R[t][(g, f)][0]["samples"]
+        rows = [np.concatenate([np.asarray(im, dtype=np.uint8).reshape(28, 28) for im in smp[k][:8]], 1)
+                for k in ("live", "weight_ema", "output_ema")]
+        ax.imshow(255 - np.concatenate(rows, 0), cmap="gray", vmin=0, vmax=255)
+        ax.set_yticks([14, 42, 70], ["model", "weight EMA", "output EMA"] if bi == 0 else [], fontsize=8.5)
+        ax.tick_params(length=0)
+        ax.set_xticks([])
+        for sp in ax.spines.values():
+            sp.set_visible(False)
+        ax.set_title(title, fontsize=9.5)
+    fig.tight_layout(w_pad=1.5, pad=0.4)
+    fig.savefig(out / "overview_samples.png", dpi=150, bbox_inches="tight", pad_inches=0.08)
+    plt.close(fig)
+    print(f"wrote {out / 'overview.png'}, {out / 'overview_samples.png'}")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -1079,6 +1203,8 @@ def main():
     s = sub.add_parser("pullback")
     s.add_argument("--points", type=int, default=20)
     s.set_defaults(func=cmd_pullback)
+    s = sub.add_parser("overview", help="README figures from the finished runs: overview.png, overview_samples.png")
+    s.set_defaults(func=cmd_overview)
     a = ap.parse_args()
     a.func(a)
 
