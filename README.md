@@ -82,6 +82,7 @@ hurts weight averaging, not the fit.**
 
 - **One prediction failed.** The swiss roll's leftover map asymmetry at λ = 0.01 is not caused by the curl: a
   curl-free field leaves the same asymmetry.
+- **Demo 4** below animates the toy.
 
 ![Experiment C: the affine toy's map turns, the transport penalty locks it, the weight average shrinks as predicted, a rigid template turns, and the MLP shows no handedness-set tilt](results/curl/curl_toys.png)
 
@@ -96,6 +97,7 @@ pip install -r requirements.txt            # torch, numpy, scipy, matplotlib; CP
 python demos/01_drifting_basics.py         # 1-3 min
 python demos/02_transport_penalty.py       # 2 min
 python demos/03_curl_no_orbits.py          # 1 min
+python demos/04_curl_stirs.py              # 6 min
 ```
 
 Times are for an 8-vCPU cloud machine. Each demo prints its numbers and writes a figure to `demos/figures/`. The
@@ -147,6 +149,26 @@ What it printed:
   significant at p < 0.05. The probes jitter in place, sometimes hopping to a neighboring mode, but they do
   not loop.
 
+### 4. In a model that can't fit, the curl stirs the map and shrinks a weight average
+
+[`demos/04_curl_stirs.py`](demos/04_curl_stirs.py) trains Experiment C's toy.
+- **The toy.** An affine generator, x = Aε + b, learns a pinwheel of five curved arms. The best it can do is a
+  round blob. A round blob looks the same at any angle, so nothing resists the drift's small spin.
+- **The animation.** Each frame shows the model's outputs for 600 fixed noise points, with one slice of the
+  noise highlighted, beside its weight average (EMA, decay 0.9999). The top row uses the method's field, the
+  bottom row the curl-free one.
+
+![Demo 4: with the method's field the model's map keeps turning and its weight average shrinks; with the curl-free field neither happens](demos/figures/04_curl_stirs.gif)
+
+What it printed:
+- **The method's field.** The map turns at −0.242 rad per 1,000 steps (835° over 60,000 steps), while the blob
+  itself holds still. The weight average keeps 38% of the spread, as predicted from the turning rate alone.
+- **The curl-free field.** The map holds still (+0.004 rad per 1,000 steps), and the weight average keeps 100%.
+
+For why this needs a model that can't fit, and the fixes that work, see Experiment C in
+[`docs/RESULTS.md`](docs/RESULTS.md) and the interactive explainer in
+[`results/curl/explainer/`](results/curl/explainer/).
+
 ## The method, and the two changes
 
 For a generated batch x (which also serves as the negatives) and a data batch y⁺,
@@ -195,7 +217,7 @@ the experiment code.
 
 ```
 drifting.py              core: data, drift field, curl, trainer, metrics
-demos/                   three runnable demos and their figures
+demos/                   four runnable demos and their figures
 experiments/             full study: drifting_experiments.py (2D, A and B), extensions.py (Gaussian, MNIST),
                          curl_toys.py (C)
 docs/                    proposal, pre-registered plan, full results
