@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Experiment C (exploratory, docs/PLAN.md amendments 9 and 10): when does the drift's curl make samples circulate?
+"""Experiment C (exploratory, docs/PLAN.md amendments 9-11): when does the drift's curl make samples circulate?
 
 Experiment B found curl in the double-softmax field but no orbiting. The part of V that is not a gradient
 moves samples only along directions that keep the generated density fixed (it stirs the map), and it
@@ -19,6 +19,7 @@ Run from the repository root:
     python experiments/curl_toys.py sweep --workers 32   # C1-C4, cached in results/curl/runs/ and results/runs/
     python experiments/curl_toys.py report               # results/curl/summary.md and results/curl/curl_toys.png
     python experiments/curl_toys.py mitigate --workers 32  # C5: fixes for the shrinking EMA, with its report
+    python experiments/curl_toys.py latent --workers 12  # C6: 16-d MNIST latents, runs + results/curl/latent.{md,png}
     python experiments/curl_toys.py viz                  # results/curl/viz.json for the explainer page
     python experiments/curl_toys.py viz-c5               # adds the C5 curves to it
     python experiments/curl_toys.py sweep --smoke        # tiny versions into results/curl_smoke/ (code check)
@@ -344,6 +345,9 @@ def run_job(kind: str, payload, smoke: bool) -> str:
     if kind == "affine":
         p = out / "runs" / f"{payload.stem()}.json"
         return f"cached {p.stem}" if p.exists() else _save(p, train_affine(payload), t0)
+    if kind == "latent":
+        p = out / "runs" / f"{payload.stem()}.json"
+        return f"cached {p.stem}" if p.exists() else _save(p, train_latent(payload, smoke), t0)
     if kind == "template":
         p = out / "runs" / f"{payload.stem()}.json"
         return f"cached {p.stem}" if p.exists() else _save(p, train_template(payload), t0)
@@ -714,6 +718,250 @@ def report_mitigations(smoke: bool):
     print(f"wrote {out / 'ema_mitigation.md'} and {out / 'ema_mitigation.png'}")
 
 
+# ----------------------------------------------------------------- C6: 16-d MNIST latents
+@dataclass(frozen=True)
+class Latent:
+    gen: str                        # "affine" or "mlp"
+    norm: str = "double"            # or "none-m": curl-free, rescaled to the double field's RMS each batch
+    seed: int = 0
+    iters: int = 60000
+    task: str = "mnist"
+
+    def stem(self) -> str:
+        return f"latent__{self.task}__{self.gen}__{self.norm}__it{self.iters}__s{self.seed}"
+
+
+class AffineGen(torch.nn.Module):
+    def __init__(self, d: int):
+        super().__init__()
+        self.A = torch.nn.Parameter(torch.eye(d) + 0.1 * torch.randn(d, d))
+        self.b = torch.nn.Parameter(torch.zeros(d))
+
+    def forward(self, e):
+        return e @ self.A.T + self.b
+
+
+def _polar(A) -> np.ndarray:
+    U, _, Vh = torch.linalg.svd(A.detach().double())
+    return (U @ Vh).numpy()
+
+
+def field_rotation_share(task, gen, norm: str, n_q: int, seed: int) -> float:
+    """||J - J^T||_F / ||J + J^T||_F of the drift field (batch frozen) at n_q generated points, pooled."""
+    g = torch.Generator().manual_seed(1000 + seed)
+    with torch.no_grad():
+        x = gen(torch.randn(256, task.d, generator=g)).double()
+        q = gen(torch.randn(n_q, task.d, generator=g)).double()
+    y = task.sample(256, g).double()
+    num = den = 0.0
+    for i in range(n_q):
+        J = torch.autograd.functional.jacobian(lambda qq: de.field_at(qq[None], x, y, task.taus, norm)[0], q[i])
+        num += float(((J - J.T) ** 2).sum())
+        den += float(((J + J.T) ** 2).sum())
+    return math.sqrt(num / den) if den else float("nan")
+
+
+def train_latent(cfg: Latent, smoke: bool) -> dict:
+    import copy
+    import extensions as ex
+    from scipy.linalg import logm
+    task = ex.MnistTask(cfg.task)
+    d = task.d
+    torch.manual_seed(cfg.seed)
+    g = torch.Generator().manual_seed(cfg.seed)
+    gen = AffineGen(d) if cfg.gen == "affine" else ex.mlp(d, 512)
+    opt = torch.optim.AdamW(gen.parameters(), lr=1e-3, weight_decay=0.01)
+    emas = {dc: copy.deepcopy(gen).requires_grad_(False) for dc in DECAYS}
+    probes = torch.randn(1000, d, generator=torch.Generator().manual_seed(4242))
+    snap = 10 if smoke else 500
+    fd_every = cfg.iters // 2 if smoke else cfg.iters // 12
+    P, Rs, its, fd_curve = [], [], [], []
+    for it in range(1, cfg.iters + 1):
+        eps = torch.randn(256, d, generator=g)
+        y = task.sample(256, g)
+        x = gen(eps)
+        xd = x.detach()
+        with torch.no_grad():
+            V = compute_V(xd, y, xd, task.taus, cfg.norm)
+        loss = ((x - (xd + V)) ** 2).sum(-1).mean()
+        opt.zero_grad(set_to_none=True)
+        loss.backward()
+        opt.step()
+        with torch.no_grad():
+            for dc, m in emas.items():
+                for pe, pp in zip(m.parameters(), gen.parameters()):
+                    pe.lerp_(pp, 1 - dc)
+            if it % snap == 0:
+                its.append(it)
+                P.append(gen(probes).numpy().astype(np.float32))
+                if cfg.gen == "affine":
+                    Rs.append(_polar(gen.A))
+        if it % fd_every == 0 and it >= cfg.iters // 2:
+            fd_curve.append([it, task.evaluate(gen)["fd"], task.evaluate(emas[0.9999])["fd"]])
+    its, P = np.asarray(its), np.stack(P)
+    late = its >= cfg.iters // 2
+    PL = P[late]
+    with torch.no_grad():
+        live_out = gen(task.eps_eval)
+    spread = float(live_out.var(0).sum().sqrt())
+    D = {}
+    for L in (1, 2, 4, 8, 16):
+        if L < len(PL):
+            D[L * snap] = float(np.linalg.norm(PL[L:] - PL[:-L], axis=-1).mean() / spread)
+    xs = [k for k in D if k <= 8 * snap]
+    final = {"spread_live": spread, "D": {str(k): v for k, v in D.items()},
+             "alpha": float(np.polyfit(np.log(xs), np.log([D[k] for k in xs]), 1)[0])}
+    curves = {"fd": fd_curve}
+    if cfg.gen == "affine":
+        RL = [r for r, l in zip(Rs, late) if l]
+        steps = []
+        for k in range(len(RL) - 1):
+            st = np.real(logm(RL[k + 1] @ RL[k].T))
+            steps.append((st - st.T) / 2)
+        cum = np.cumsum(steps, 0)
+        norms = [float(np.linalg.norm(st)) for st in steps]
+        span = (its[late][-1] - its[late][0]) / 1000
+        final["rot_net_rate"] = float(np.linalg.norm(cum[-1]) / math.sqrt(2) / span)
+        final["rot_path_rate"] = float(sum(norms) / math.sqrt(2) / span)
+        final["rot_coherence"] = float(np.linalg.norm(cum[-1]) / sum(norms))
+        theta = np.sort(np.abs(np.linalg.eigvals(cum[-1]).imag))[::-1][::2]
+        final["rot_plane_angles"] = [round(float(t), 4) for t in theta]
+        curves["rot_net"] = [[int(i), float(np.linalg.norm(c) / math.sqrt(2))] for i, c in zip(its[late][1:], cum)]
+    for dc, m in emas.items():
+        with torch.no_grad():
+            final[f"ema_spread_{dc}"] = float(m(task.eps_eval).var(0).sum().sqrt()) / spread
+    keep = ("fd", "w2", "mmd2", "class_kl")
+    final.update({f"{k}_live": v for k, v in task.evaluate(gen).items() if k in keep})
+    for dc in (0.999, 0.9999):
+        final.update({f"{k}_ema{dc}": v for k, v in task.evaluate(emas[dc]).items() if k in keep})
+    final["field_rot_share"] = field_rotation_share(task, gen, "double" if cfg.norm == "double" else "none",
+                                                    10 if smoke else 100, cfg.seed)
+    with torch.no_grad():
+        z = task.eps_eval[:8]
+        samples = {k: (task.decode(m(z)).clamp(0, 1) * 255).round().to(torch.uint8).reshape(8, -1).tolist()
+                   for k, m in (("live", gen), ("ema", emas[0.9999]))}
+    return {"config": asdict(cfg), "final": final, "curves": curves, "samples": samples}
+
+
+def latent_configs(smoke: bool) -> list:
+    it = iters_of(60000, smoke, 400)
+    return [Latent(gen, norm, s, it) for gen in ("affine", "mlp") for norm in ("double", "none-m") for s in (0, 1, 2)]
+
+
+def cmd_latent(a):
+    out = out_dir(a.smoke)
+    (out / "runs").mkdir(parents=True, exist_ok=True)
+    cfgs = sorted(latent_configs(a.smoke), key=lambda c: c.gen != "mlp")              # slowest first
+    print(f"{len(cfgs)} runs on {a.workers} workers", flush=True)
+    t0 = time.time()
+    with ProcessPoolExecutor(a.workers) as pool:
+        futs = [pool.submit(run_job, "latent", c, a.smoke) for c in cfgs]
+        for i, fut in enumerate(as_completed(futs), 1):
+            try:
+                msg = fut.result()
+            except Exception as e:
+                msg = f"FAILED: {type(e).__name__}: {e}"
+            print(f"[{i}/{len(cfgs)} {time.time() - t0:.0f}s] {msg}", flush=True)
+    report_latent(a.smoke)
+
+
+def report_latent(smoke: bool):
+    out = out_dir(smoke)
+    conds = [("affine", "double"), ("affine", "none-m"), ("mlp", "double"), ("mlp", "none-m")]
+    R = {c: [load_json(out / "runs" / f"{cfg.stem()}.json") for cfg in latent_configs(smoke) if (cfg.gen, cfg.norm) == c]
+         for c in conds}
+    name = {"double": "double softmax", "none-m": "curl-free"}
+    md = ["# C6: does the stirring happen in 16 dimensions? (MNIST autoencoder latents)", "",
+          f"Exploratory (PLAN.md amendment 11). {latent_configs(smoke)[0].iters:,} iterations, 3 seeds; ± is a 95% t "
+          "interval. Late window: the second half.", "",
+          "- α: slope of log D(Δ) against log Δ for Δ = 500-4,000 iterations, where D is the mean displacement of 1,000 "
+          "fixed probe outputs over a lag Δ, relative to the outputs' RMS spread. About 1 is a steady drift, 0.5 a "
+          "random walk, 0 jitter around a fixed map.",
+          "- Net rotation (affine only): the summed late rotation steps of A's rotation factor, in rad per 1,000 "
+          "iterations; coherence 1 is a steady turn in fixed planes.",
+          "- Field rotation share: ‖J − Jᵀ‖_F / ‖J + Jᵀ‖_F of the drift field at 100 generated samples (0 for a "
+          "gradient field).",
+          "- EMA spread: √tr Cov of the EMA generator's outputs over the live one's.", "",
+          "| generator | field | α | D(4,000) / spread | net rotation (rad / 1k it.); coherence | field rotation share "
+          "| EMA spread 0.999 / 0.9999 | FD live → EMA 0.9999 | latent W2 live → EMA 0.9999 | verdict |",
+          "|---|---|---|---|---|---|---|---|---|---|"]
+    for c in conds:
+        fs = [r["final"] for r in R[c]]
+        g = lambda k: [f[k] for f in fs]
+        alpha = float(np.mean(g("alpha")))
+        stir = "steady stirring" if alpha >= 0.8 else "wandering" if alpha >= 0.3 else "settled"
+        if c[0] == "affine" and stir == "steady stirring" and np.mean(g("rot_coherence")) < 0.8:
+            stir = "wandering"
+        d4 = [f["D"].get(str(8 * (10 if smoke else 500)), float("nan")) for f in fs]
+        rot = (f"{fmt_ci(g('rot_net_rate'))}; {np.mean(g('rot_coherence')):.2f}" if c[0] == "affine" else "—")
+        fd_l, fd_e = g("fd_live"), g("fd_ema0.9999")
+        harm = np.mean(g("ema_spread_0.9999")) < 0.9 and np.mean(fd_e) - np.mean(fd_l) > np.std(fd_l)
+        md.append(f"| {c[0]} | {name[c[1]]} | {fmt_ci(g('alpha'), '.2f')} | {np.mean(d4):.3f} | {rot} | "
+                  f"{np.mean(g('field_rot_share')):.3f} | {np.mean(g('ema_spread_0.999')):.3f} / "
+                  f"{np.mean(g('ema_spread_0.9999')):.3f} | {np.mean(fd_l):.1f} → {np.mean(fd_e):.1f} | "
+                  f"{np.mean(g('w2_live')):.3f} → {np.mean(g('w2_ema0.9999')):.3f} | {stir}"
+                  f"{'; long-EMA harm' if harm else ''} |")
+    md += ["", "Affine net-rotation plane angles (rad over the late window, largest first, seed 0): " +
+           "; ".join(f"{name[n]}: {R[('affine', n)][0]['final']['rot_plane_angles'][:4]}" for n in ("double", "none-m"))]
+    (out / "latent.md").write_text("\n".join(md) + "\n")
+    print("\n".join(md))
+
+    plt = de._plt()
+    fig = plt.figure(figsize=(13, 8.6))
+    gs = fig.add_gridspec(2, 3, height_ratios=[1, 1.05])
+    colors = {("affine", "double"): de.SERIES[0], ("affine", "none-m"): de.SERIES[2],
+              ("mlp", "double"): de.SERIES[1], ("mlp", "none-m"): de.INK2}
+    label = lambda c: f"{c[0]}, {name[c[1]]}"
+    ax = fig.add_subplot(gs[0, 0])
+    for c in conds:
+        Ds = [r["final"]["D"] for r in R[c]]
+        ks = sorted(int(k) for k in Ds[0])
+        ax.plot(ks, [np.mean([Dd[str(k)] for Dd in Ds]) for k in ks], "o-", color=colors[c], lw=1.6, ms=4, label=label(c))
+    k0 = np.array([500, 8000])
+    ax.plot(k0, 0.02 * (k0 / 500), color=de.GRAY, lw=1)
+    ax.plot(k0, 0.02 * (k0 / 500) ** 0.5, color=de.GRAY, lw=1)
+    ax.text(8000, 0.02 * 16, "slope 1: drift", fontsize=7.5, color=de.INK2, ha="right", va="bottom")
+    ax.text(8000, 0.02 * 4, "slope ½: random walk", fontsize=7.5, color=de.INK2, ha="right", va="top")
+    ax.set(xscale="log", yscale="log", title="Map motion: probe displacement vs lag", xlabel="lag (iterations)",
+           ylabel="displacement / output spread")
+    ax.legend(fontsize=7.5)
+    ax = fig.add_subplot(gs[0, 1])
+    for c in conds[:2]:
+        for j, r in enumerate(R[c]):
+            cv = np.asarray(r["curves"]["rot_net"])
+            ax.plot(cv[:, 0] / 1000, cv[:, 1], color=colors[c], lw=1.3, label=label(c) if j == 0 else None)
+    ax.set(title="Affine generator: net rotation in the late window", xlabel="iteration (thousands)",
+           ylabel="net rotation of A (rad, all planes)")
+    ax.legend(fontsize=7.5)
+    ax = fig.add_subplot(gs[0, 2])
+    for c in conds:
+        cv = np.mean([np.asarray(r["curves"]["fd"]) for r in R[c]], 0)
+        ax.plot(cv[:, 0] / 1000, cv[:, 1], color=colors[c], lw=2, label=f"{label(c)}: model")
+        ax.plot(cv[:, 0] / 1000, cv[:, 2], color=colors[c], lw=1, ls=(0, (4, 2)), label="… its EMA 0.9999")
+    ax.set(title="FD of the model and of its long weight average", xlabel="iteration (thousands)", ylabel="FD (lower is better)")
+    ax.legend(fontsize=6.5, ncol=2)
+    ax = fig.add_subplot(gs[1, :])
+    rows = []
+    for c in conds:
+        smp = R[c][0]["samples"]
+        for k in ("live", "ema"):
+            rows.append((f"{label(c)}: {'model' if k == 'live' else 'EMA 0.9999'}",
+                         np.concatenate([np.asarray(im, dtype=np.uint8).reshape(28, 28) for im in smp[k]], 1)))
+    mosaic = np.concatenate([r[1] for r in rows], 0)
+    ax.imshow(255 - mosaic, cmap="gray", vmin=0, vmax=255)
+    ax.set_yticks([14 + 28 * i for i in range(len(rows))], [r[0] for r in rows], fontsize=8)
+    ax.set_xticks([])
+    for sp in ax.spines.values():
+        sp.set_visible(False)
+    ax.set_title("The same 8 noise vectors decoded at the end (seed 0): model vs its long weight average", fontsize=9)
+    for a_ in fig.axes[:3]:
+        de._grid(a_)
+    fig.tight_layout()
+    fig.savefig(out / "latent.png", dpi=150)
+    plt.close(fig)
+    print(f"wrote {out / 'latent.md'} and {out / 'latent.png'}")
+
+
 # ----------------------------------------------------------------- data for the visualization page
 VIZ_SETS = ("pinwheel", "pinwheel-mirror", "ring")
 
@@ -867,6 +1115,10 @@ def main():
     s.add_argument("--workers", type=int, default=32)
     s.add_argument("--smoke", action="store_true")
     s.set_defaults(func=cmd_mitigate)
+    s = sub.add_parser("latent", help="C6: stirring and the long EMA on 16-d MNIST latents (runs + report)")
+    s.add_argument("--workers", type=int, default=12)
+    s.add_argument("--smoke", action="store_true")
+    s.set_defaults(func=cmd_latent)
     s = sub.add_parser("viz-c5", help="add the C5 mitigation curves to results/curl/viz.json")
     s.set_defaults(func=cmd_viz_c5)
     s = sub.add_parser("viz", help="results/curl/viz.json for the visualization page")

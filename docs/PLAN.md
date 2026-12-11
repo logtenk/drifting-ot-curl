@@ -215,3 +215,138 @@ Added after the base and Experiment A runs had finished (exploratory, not a pre-
 
       A fix that makes the live model's MMD² clearly worse (by more than its seed spread) is reported as a
       trade-off.
+11. **C6: does the stirring happen in 16 dimensions?** (exploratory; added on 11 Dec 2026, after C2-C5.)
+    Script: `curl_toys.py latent`.
+    - **Setup.**
+      - Data: the 16-d MNIST autoencoder latents from the extensions, with their temperatures (0.02, 0.04 and
+        0.08 × the median distance) and FD scoring.
+      - Generators:
+        - affine, x = Aε + b. It cannot fit the latents. Rotating ε leaves its output unchanged, which gives
+          16·15/2 = 120 free rotation planes.
+        - the extensions' MLP (hidden 512).
+      - Fields:
+        - the double softmax;
+        - a curl-free control, `none-m`. In 16-d the raw unnormalized field is too small (about 1e-10) for
+          Adam, so it is rescaled in each batch to the double field's RMS. One scalar per batch keeps it
+          curl-free.
+      - Training: AdamW (lr 1e-3, weight decay 0.01), batch 256, 60,000 iterations, 3 seeds.
+    - **Metrics** (late window: iterations 30,000-60,000):
+      - **Map motion.** 1,000 fixed probe noise vectors are tracked every 500 iterations. D(Δ) is their mean
+        displacement over a lag Δ, relative to the outputs' RMS spread.
+        - α is the slope of log D against log Δ for Δ from 500 to 4,000.
+        - About 1 is a steady drift, about 0.5 a random walk, and about 0 jitter around a fixed map.
+      - **Affine rotation.** R is the rotation factor of A. Steps log(R_{t+1}R_tᵀ) are summed over the late
+        window.
+        - Net rotation rate: the summed step's norm / √2, in rad per 1,000 iterations.
+        - Coherence: the summed step's norm over the summed step norms. 1 means a steady turn in fixed planes.
+      - **The long average.** EMA spread (√tr Cov of outputs, EMA over live) for decays 0.99, 0.999 and 0.9999,
+        and FD and latent W2 of the live and EMA generators at the end.
+      - **Field level.** The share of the drift field's Jacobian that is rotation, ‖J − Jᵀ‖_F / ‖J + Jᵀ‖_F, at
+        100 generated samples with the batch frozen at the end. It is exactly 0 for a gradient field.
+    - **Rules:**
+      - "steady stirring" if α ≥ 0.8 (and, for the affine generator, coherence ≥ 0.8);
+      - "wandering" if α is 0.3-0.8;
+      - "settled" if α < 0.3.
+      - "Long-EMA harm" if the decay-0.9999 spread is < 0.9 and its FD is worse than the live model's by more
+        than the seed spread, while the curl-free control shows neither.
+    - **Predictions** (written before the runs):
+      - affine generator, double field: steady stirring with some long-EMA harm, size unknown;
+      - MLP, double field: no steady stirring, since in 2D the MLP's residual push was too small;
+      - curl-free controls: no stirring.
+12. **C7: is the late map motion on image latents bounded, diffusive or a hidden spin, and does it hurt a
+    long weight average beyond lag?** (exploratory; added on 11 Dec 2026, after an outside review of C6.)
+    Script: `map_motion.py`. Written after a 1,200-iteration smoke test (a code check whose numbers mean
+    nothing) and before any full-length run.
+    - **Why.** The review argued three things.
+      - The MLP's late back-and-forth in C6 could be diffusion along the free directions. That would keep
+        decorrelating checkpoints over the 10⁴-step horizon of a decay-0.9999 EMA.
+      - A few planes could spin coherently under the noise. C6 had no rotation measure for the MLP.
+      - A capacity-limited generator, whose V never vanishes, is the regime where this would hurt.
+
+      C6 also left a confound. Its MLP's FD was still falling in the late window, so a long EMA lags a
+      model that is still improving. That cost is not averaging harm.
+    - **Setup.**
+      - Data: MNIST 16-d latents (as in C6), with Fashion-MNIST as a replication.
+      - Generators: affine (positive control), and MLPs of width 16, 64 and 512 (C6's).
+      - Fields:
+        - the double softmax;
+        - the size-matched curl-free field `none-m`;
+        - the double softmax with λ = 0.01 throughout.
+      - Training: AdamW (lr 1e-3, weight decay 0.01), batch 256, 100,000 iterations, 3 seeds, paired.
+        Late window: the second half.
+    - **Metrics.**
+      - **Motion.** MSD(Δ) of 256 fixed probe outputs, snapshotted every 10 iterations, for Δ from 10 to
+        30,000.
+        - Decorrelation r(Δ) = MSD / (2 × output variance): 0 means the same map, 1 means as unrelated as two
+          independent maps.
+        - Slopes of log MSD against log Δ over 10–100, 100–1,000 and 1,000–10,000 iterations.
+      - **Spin.** S(Δ) is the antisymmetric part of the probes' lag covariance, after centring each probe's
+        trajectory.
+        - Consistency: the cosine between S of the two halves of the window.
+        - Cross-validated rate: the top rotation plane of one half's S, its rotation over Δ measured on the
+          other half, in that plane's orientation, averaged both ways.
+        - For the affine generator, C6's direct rotation measure as a cross-check.
+      - **The long average.** At the end, the decay-0.9999 weight EMA against two references:
+        - lag-matched: the EMA-weighted mean of the live checkpoints' metrics, evaluated every 2,500
+          iterations, i.e. the mean quality of what the average is made of;
+        - the output EMA: the same decay applied to the outputs of fixed noise, which is what a weight
+          average does to a linear generator.
+
+        FD is primary; spread, latent MMD², latent W2 and class KL are secondary.
+      - **Residual.** The late E‖V‖² over the output variance.
+      - **Weight vs output midpoints** (`connect`). Checkpoints are saved every 10,000 iterations of the
+        late window. For each pair:
+        - the decorrelation of their maps;
+        - the fit of the weight midpoint and of the output midpoint, against the endpoints' mean.
+
+        This tests the review's claim that averaging the weights of maps that have drifted apart breaks
+        linear mode connectivity. For the affine generator the two midpoints are the same.
+      - **Feature space** (`pullback`). A field computed on features y = φ(x) reaches x as
+        G = J_φᵀ V(φ(x)). The Hessian terms of dG are symmetric, so skew(dG) = J_φᵀ skew(J_V) J_φ: an
+        encoder can reshape the curl but cannot create it. This is checked numerically on a random smooth
+        encoder.
+    - **Rules.**
+      - **Motion**, per run, from the MSD slope over Δ = 1,000–10,000; a condition takes its seeds'
+        majority:
+        - "bounded" if < 0.4;
+        - "diffusive" if 0.4–1.4;
+        - "ballistic" if ≥ 1.4.
+      - **Spin**: consistency at Δ = 1,000 ≥ 0.5 in every seed, and the cross-validated rate > 0 in every
+        seed. It is "harmful spin" if the rate is also above 0.048 rad per 1,000 iterations, where a
+        decay-0.9999 EMA keeps less than 90% of that plane.
+      - **Averaging**, at decay 0.9999 on FD:
+        - "harm" if the weight EMA is worse than lag-matched in every seed and by more than 5% on average;
+        - "helps" if it is better in every seed;
+        - else "neutral".
+      - **Attribution.** An effect is attributed to the curl only if the double field shows it and the
+        curl-free field does not. λ "suppresses" it if the λ = 0.01 field does not show it.
+    - **Predictions** (written before the runs):
+      1. Affine, double field: spin (it is the positive control; C6 measured 0.088 rad per 1,000
+         iterations). Affine, curl-free: no spin.
+      2. MLP-512, double field: diffusive by slope, but strongly decorrelated (r(10⁴) ≥ 0.3); no spin. The
+         average helps or is neutral, and the output EMA shrinks the spread far more than the weight EMA.
+      3. MLP-16 and MLP-64: a larger residual and diffusive motion. Spin is possible but not harmful;
+         averaging neutral.
+      4. Curl-free fields: the same motion class as the double field; no spin.
+      5. λ = 0.01: r(10⁴) at most half that at λ = 0, and no spin. The average helps or is neutral.
+      6. Midpoints, MLP-512: no barrier (the weight midpoint's FD at most the endpoints' mean, even at a
+         lag of 50,000), while the output midpoint is clearly worse and shrinks the spread.
+      7. Pullback: the identity holds to rounding, and a curl-free feature field stays curl-free in x.
+      8. Fashion-MNIST gives the same classes as MNIST.
+    - **Follow-up: width 2048** (added on 11 Dec 2026, before its runs, after seeing the Fashion-MNIST table
+      above).
+      - **What prompted it.** On Fashion-MNIST, the MLPs' maps spin (consistency 0.67–0.89 at a lag of 1,000)
+        and decorrelate strongly, but their weight average does not blur, unlike their output average. That
+        immunity rests on the generator being nonlinear in its weights. Wide networks become more linear in
+        their weights over short spans, so the blur could return at scale.
+      - **Setup.** An MLP of width 2048 on Fashion-MNIST, with the same three fields and seeds as above, run on
+        a GPU. The evaluations still run on the CPU.
+      - **Prediction.** The midpoint nonlinearity κ (see `weight_table`) falls with width. The weight average
+        stays clearly better than the output average at width 2048. It stays neutral or better against the
+        lag-matched mean (the averaging rule above).
+      - **What happened.** The nine runs took 94 minutes, not the estimated 50: they were limited by Python
+        overhead, with nine processes sharing one GPU. Their run and `connect` stages finished 1 minute before
+        the machine's time limit.
+        - Expecting a timeout, I had started a reduced rerun (double softmax only, 3 seeds) on a second
+          machine.
+        - I stopped it after 10 minutes, once the originals were done. It wrote nothing.
